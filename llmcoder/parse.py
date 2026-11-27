@@ -39,8 +39,9 @@ PAPER_ALIASES: dict[str, dict[str, str]] = {
 
 
 class ParseError(ValueError):
-    def __init__(self, snippet: str, message: str = "could not parse model answer"):
-        super().__init__(f"{message}: {snippet!r}")
+    def __init__(self, snippet: str, message: str = "could not parse model answer", length: int | None = None):
+        # The text can end up in logs and tracebacks, so it never carries the model's answer.
+        super().__init__(f"{message} (answer length {length if length is not None else len(snippet)})")
         self.snippet = snippet
 
 
@@ -51,7 +52,7 @@ def parse_answer(
 ) -> dict[str, object]:
     snippet = ans[:300] if isinstance(ans, str) else str(ans)[:300]
     if not isinstance(ans, str):
-        raise ParseError(snippet, "answer is not text")
+        raise ParseError(snippet, "answer is not text", len(snippet))
     aliases = aliases or {}
 
     raw = ans[ans.find("{"): ans.rfind("}") + 1]
@@ -61,9 +62,9 @@ def parse_answer(
         try:
             parsed = json.loads(raw)
         except Exception:
-            raise ParseError(snippet) from None
+            raise ParseError(snippet, length=len(ans)) from None
     if not isinstance(parsed, dict):
-        raise ParseError(snippet, "answer is not a dict")
+        raise ParseError(snippet, "answer is not a dict", len(ans))
 
     canonical_to_expected = {
         re.sub(r"[^a-z_]", "", key.lower()): key for key in expected_keys
@@ -76,7 +77,7 @@ def parse_answer(
         if expected is not None:
             normalized[expected] = v
     if not normalized:
-        raise ParseError(snippet, "no expected keys found")
+        raise ParseError(snippet, "no expected keys found", len(ans))
 
     complete: dict[str, object] = {key: 0 for key in expected_keys}
     complete.update(normalized)

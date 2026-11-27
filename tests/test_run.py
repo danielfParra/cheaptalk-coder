@@ -364,3 +364,10 @@ def test_gemini_temperature_sent_inside_config_online(tmp_path, monkeypatch):
     fake = FakeProvider([ok(GOOD)] * 2)
     run_online(spec, fake)
     assert all(c["config"]["temperature"] == 0.5 and "temperature" not in c for c in fake.calls)
+
+
+def test_parse_failure_keeps_snippet_in_errors_jsonl_not_in_exception_text(tmp_path):
+    spec = make_spec(tmp_path, n=1, generation=HAIKU, temps=(0,))
+    run_online(spec, FakeProvider([ok("SECRET-ANSWER {'a': ")]))
+    (line,) = [json.loads(x) for x in (run_dir(spec) / "errors.jsonl").read_text().splitlines()]
+    assert line["error"] == "SECRET-ANSWER {'a': "

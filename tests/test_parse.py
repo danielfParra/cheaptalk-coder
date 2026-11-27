@@ -78,3 +78,20 @@ def test_json_non_dict_raises():
         parse_answer("{} ", KEYS)
     with pytest.raises(ParseError):
         parse_answer("x {1} y", KEYS)
+
+
+def test_exception_text_has_no_model_answer_but_snippet_attribute_does():
+    answer = "SECRET-ANSWER {'any_suggestion': 1"
+    with pytest.raises(ParseError) as ei:
+        parse_answer(answer, KEYS)
+    text = str(ei.value)
+    assert "SECRET-ANSWER" not in text and "any_suggestion" not in text
+    assert str(len(answer)) in text and "could not parse model answer" in text
+    assert ei.value.snippet == answer
+
+
+def test_all_parse_error_reasons_hide_the_answer():
+    for answer, reason in (("{1, 2, 'SECRET'}", "answer is not a dict"), ("{'foo': 'SECRET'}", "no expected keys")):
+        with pytest.raises(ParseError) as ei:
+            parse_answer(answer, KEYS)
+        assert "SECRET" not in str(ei.value) and reason in str(ei.value)

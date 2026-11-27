@@ -312,13 +312,56 @@ def test_cap_refused_for_model_without_price(env, monkeypatch, capsys):
     assert not p.calls and not list(proj.glob("runs/*"))
 
 
-def test_cap_refused_with_batch(env, monkeypatch):
+BATCH = ["--model", "claude-haiku-5-5", "--strategy", "few-shot", "--batch"]
+
+
+def test_batch_cap_under_the_cap_submits(env, monkeypatch, capsys):
     proj = _ready(env)
+    calls = []
+    monkeypatch.setattr(cli, "sdk_client", lambda provider, key: "client")
+    monkeypatch.setattr(cli, "submit_batch", lambda spec, t, client: calls.append(t) or "batch_x")
+    assert cli.main(["run", str(proj), *BATCH, "--cap", "5"]) == 0
+    assert calls == [None] and "batch_x" in capsys.readouterr().out
+
+
+def test_batch_cap_over_the_cap_refuses_before_any_provider_call(env, monkeypatch):
+    proj = _ready(env)
+    monkeypatch.setattr(cli, "sdk_client", lambda *a, **k: pytest.fail("no provider client may be built"))
     monkeypatch.setattr(cli, "submit_batch", lambda *a, **k: pytest.fail("must not submit"))
     with pytest.raises(SystemExit) as e:
-        cli.main(["run", str(proj), "--model", "claude-haiku-5-5", "--strategy", "few-shot", "--batch",
-                  "--cap", "1"])
-    assert "cost cap is not supported for batch; batch is billed at 50% of the standard rate" in str(e.value)
+        cli.main(["run", str(proj), *BATCH, "--cap", "0.0001"])
+    msg = str(e.value)
+    assert "estimate" in msg and "$" in msg and "0.0001" in msg
+    assert not list(proj.glob("runs/*"))
+
+
+def test_batch_cap_estimate_is_half_the_online_rate_over_all_temperatures(env):
+    from llmcoder.batch import BATCH_DISCOUNT, estimate_batch_cost
+    from llmcoder.prices import PRICES
+    from llmcoder.prompt import user_message
+    from llmcoder.run import RunSpec, assembled_prompt
+    from llmcoder.project import load_project, load_project_dataset, load_project_sections
+    proj = _ready(env)
+    cfg = load_project(proj)
+    gen = cli.resolve_generation("claude-sonnet-4-6", None, None, [0, 1])
+    spec = RunSpec(project_dir=proj, dataset=load_project_dataset(cfg), sections=load_project_sections(proj, cfg),
+                   strategy="few-shot", label_keys=cfg["label_keys"], generation=gen, temperatures=[0, 1])
+    one = RunSpec(**{**spec.__dict__, "temperatures": [0]})
+    assert estimate_batch_cost(spec) == pytest.approx(2 * estimate_batch_cost(one))
+    price = PRICES[gen.model]
+    chars = [len(assembled_prompt(spec)) + len(user_message(r.message, r.game)) for r in spec.dataset.rows]
+    want = sum((-(-c // 3) * price[0] + gen.max_tokens * price[1]) / 1e6 for c in chars)
+    assert estimate_batch_cost(one) == pytest.approx(BATCH_DISCOUNT * want)
+
+
+def test_batch_cap_refused_for_model_without_price(env, monkeypatch):
+    from llmcoder import prices
+    proj = _ready(env)
+    monkeypatch.delitem(prices.PRICES, "claude-haiku-5-5")
+    monkeypatch.setattr(cli, "submit_batch", lambda *a, **k: pytest.fail("must not submit"))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["run", str(proj), *BATCH, "--cap", "1"])
+    assert "claude-haiku-5-5" in str(e.value) and "no price" in str(e.value)
     assert not list(proj.glob("runs/*"))
 
 
@@ -445,3 +488,85 @@ def test_status_reports_cap_stop(env, monkeypatch, capsys):
     capsys.readouterr()
     cli.main(["status", str(proj)])
     assert "stopped at the cost cap" in capsys.readouterr().out
+
+
+def _run_with_batches(env, monkeypatch, ids=("b1", "b2")):
+    """A finished online run whose folder also holds pending batch metas `ids` (written by hand)."""
+    from llmcoder.batch import _save_meta
+    proj = _ready(env)
+    fake(monkeypatch, 3)
+    cli.main(["run", str(proj), *RUN])
+    (res,) = result_files(proj)
+    for i, bid in enumerate(ids):
+        _save_meta(res.parent, {"batch_id": bid, "provider": "claude", "status": "pending",
+                                "temperature": i, "rowmap": {}})
+    monkeypatch.setattr(cli, "sdk_client", lambda provider, key: "client")
+    return proj, res.parent
+
+
+def test_collect_continues_past_a_failing_batch(env, monkeypatch, capsys):
+    from types import SimpleNamespace
+    from llmcoder.batch import BatchCollectError, BatchNotReadyError
+    proj, d = _run_with_batches(env, monkeypatch, ids=("b1", "b2", "b3"))
+    seen = []
+
+    def fake_collect(spec, batch_id, client, directory=None):
+        seen.append(batch_id)
+        if batch_id == "b1":
+            raise BatchCollectError("keys do not match")
+        if batch_id == "b2":
+            raise BatchNotReadyError("Batch b2 is still running. Try again later.")
+        return SimpleNamespace(done=3, failed={}, est_cost_usd=0.0)
+
+    monkeypatch.setattr(cli, "collect_batch", fake_collect)
+    capsys.readouterr()
+    assert cli.main(["collect", str(proj)]) == 1
+    out = capsys.readouterr().out
+    assert seen == ["b1", "b2", "b3"]  # b3 was still collected
+    assert "collected b3" in out
+    assert f"{d.name} batch b1: keys do not match" in out and f"{d.name} batch b2: Batch b2 is still running" in out
+
+
+def test_collect_all_ok_exits_zero(env, monkeypatch):
+    from types import SimpleNamespace
+    proj, _ = _run_with_batches(env, monkeypatch)
+    monkeypatch.setattr(cli, "collect_batch", lambda *a, **k: SimpleNamespace(done=0, failed={}, est_cost_usd=0.0))
+    assert cli.main(["collect", str(proj)]) == 0
+
+
+def test_abandon_refuses_without_yes(env, monkeypatch):
+    from llmcoder.batch import _load_meta
+    proj, d = _run_with_batches(env, monkeypatch)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["collect", str(proj), "--abandon", "b1"])
+    assert "--yes" in str(e.value) and "abandoned" in str(e.value)
+    assert _load_meta(d, "b1")["status"] == "pending"
+
+
+def test_abandon_marks_meta_status_collect_skips_and_warns(env, monkeypatch, capsys):
+    from llmcoder.batch import _load_meta, _meta_path
+    proj, d = _run_with_batches(env, monkeypatch)
+    monkeypatch.setattr(cli, "sdk_client", lambda *a, **k: pytest.fail("abandon makes no provider call"))
+    capsys.readouterr()
+    assert cli.main(["collect", str(proj), "--abandon", "b1", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert ("If the provider still finishes this batch, it will be billed, and its results will not be "
+            "collected.") in out
+    meta = _load_meta(d, "b1")
+    assert meta["status"] == "abandoned" and meta["abandoned_utc"] and _meta_path(d, "b1").exists()
+    assert cli.main(["status", str(proj)]) == 0
+    assert "batch b1 (abandoned" in capsys.readouterr().out
+    # collect now skips b1 and only touches b2
+    seen = []
+    from types import SimpleNamespace
+    monkeypatch.setattr(cli, "sdk_client", lambda provider, key: "client")
+    monkeypatch.setattr(cli, "collect_batch", lambda spec, bid, c, directory=None: seen.append(bid)
+                        or SimpleNamespace(done=0, failed={}, est_cost_usd=0.0))
+    assert cli.main(["collect", str(proj)]) == 0
+    assert seen == ["b2"]
+
+
+def test_abandon_unknown_batch_is_an_error(env, monkeypatch):
+    proj, _ = _run_with_batches(env, monkeypatch)
+    with pytest.raises(SystemExit, match="not found"):
+        cli.main(["collect", str(proj), "--abandon", "nope", "--yes"])

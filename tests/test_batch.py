@@ -502,3 +502,19 @@ def test_gemini_temperature_in_config_for_inline_and_file_batches(tmp_path, monk
     submit_batch(spec2, 0.5, c2)
     line = json.loads(c2.uploads[0][0].splitlines()[0])
     assert line["request"]["generation_config"]["temperature"] == 0.5 and "temperature" not in line["request"]
+
+
+def test_abandoned_batch_does_not_block_resubmit_and_is_not_collected(tmp_path):
+    from llmcoder.batch import abandon_batch
+    spec = make_spec(tmp_path, generation=HAIKU, temps=(0,), batch=True)
+    c = FakeClaude(status="ended")
+    first = submit_batch(spec, 0, c)
+    with pytest.raises(BatchPendingError):
+        submit_batch(spec, 0, c)
+    abandon_batch(run_dir(spec), first)
+    assert batch_files(spec) and read_meta(spec)["status"] == "abandoned"  # the meta file is kept
+    second = submit_batch(spec, 0, c)  # rows may be sent again
+    assert second != first and len(c.created) == 2
+    assert collect_batch(spec, first, c).done == 0  # skipped: nothing written
+    assert not (run_dir(spec) / "errors.jsonl").exists()
+    assert batch_status(run_dir(spec), first, c) == "abandoned"

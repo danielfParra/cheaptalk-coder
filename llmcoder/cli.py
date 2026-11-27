@@ -9,8 +9,8 @@ from pathlib import Path
 
 from llmcoder import check_models
 from llmcoder.agreement import agreement_table, write_agreement
-from llmcoder.batch import (BatchCollectError, BatchNotReadyError, BatchPendingError, collect_batch,
-                            submit_batch)
+from llmcoder.batch import (BatchCollectError, BatchNotReadyError, BatchPendingError, abandon_batch,
+                            collect_batch, estimate_batch_cost, submit_batch)
 from llmcoder.catalog import MODELS, GenerationConfig
 from llmcoder.dataset import csv_columns
 from llmcoder.export import paper_layout
@@ -118,9 +118,6 @@ def cmd_run(args) -> int:
     if args.runs < 1:
         raise SystemExit("--runs must be at least 1.")
     if args.cap is not None:  # refuse before anything is written or sent
-        if args.batch:
-            raise SystemExit("The cost cap is not supported for batch; batch is billed at 50% of the "
-                             "standard rate.")
         if PRICES.get(args.model) is None:
             raise SystemExit(f"--cap cannot be enforced: no price is known for model {args.model}.")
     project_dir = Path(args.project_dir).resolve()
@@ -138,6 +135,13 @@ def cmd_run(args) -> int:
                      cost_cap_usd=args.cap, label_aliases=cfg.get("label_aliases"),
                      section_order=cfg.get("section_order", "code"))
              for n in range(1, args.runs + 1)]
+    if args.batch and args.cap is not None:  # pre-submit check: the whole batch must fit under the cap
+        for spec in specs:
+            estimate = estimate_batch_cost(spec)
+            if estimate > args.cap:
+                raise SystemExit(f"{spec.run_label}: the batch estimate ${estimate:.4f} (50% batch rate, "
+                                 f"every unfinished row at every temperature) exceeds the cap "
+                                 f"${args.cap}. Nothing was submitted. Raise --cap or code fewer rows.")
     client = sdk_client(provider, key) if args.batch else None
     live = make_provider(provider, key) if args.foreground and not args.batch else None
     for spec in specs:
@@ -198,21 +202,47 @@ def cmd_status(args) -> int:
     return 0
 
 
+ABANDON_WARNING = "If the provider still finishes this batch, it will be billed, and its results will not be collected."
+
+
+def _abandon(args) -> int:
+    project_dir = Path(args.project_dir)
+    for d in _run_dirs(project_dir):
+        for m in _batch_metas(d):
+            if m["batch_id"] != args.abandon:
+                continue
+            if not args.yes:
+                raise SystemExit(f"Refusing to abandon batch {args.abandon} without --yes. This marks the batch "
+                                 f"as abandoned in {d.name} (its file is kept, the provider is not contacted), "
+                                 "so its rows may be submitted again and `collect` skips it. "
+                                 f"{ABANDON_WARNING} Add --yes to confirm.")
+            abandon_batch(d, args.abandon)
+            print(f"{d.name}: batch {args.abandon} marked abandoned.")
+            print(ABANDON_WARNING)
+            return 0
+    raise SystemExit(f"Batch {args.abandon} not found in {project_dir}.")
+
+
 def cmd_collect(args) -> int:
+    if args.abandon:
+        return _abandon(args)
+    failures: list[str] = []
     for d in _run_dirs(Path(args.project_dir)):
         for m in _batch_metas(d):
-            if m.get("status") == "collected":
+            if m.get("status") in ("collected", "abandoned"):
                 continue
             spec = load_spec(d / "spec.json")
             client = sdk_client(m["provider"], get_key(m["provider"]))
             try:
                 s = collect_batch(spec, m["batch_id"], client, directory=d)
-            except BatchNotReadyError as e:
-                print(f"{d.name}: {e}")
+            except (BatchNotReadyError, BatchCollectError) as e:
+                failures.append(f"FAILED {d.name} batch {m['batch_id']}: {e}")
                 continue
             print(f"{d.name}: collected {m['batch_id']}: done {s.done}, failed {len(s.failed)}, "
                   f"est. cost ${s.est_cost_usd:.4f}")
-    return 0
+    for line in failures:
+        print(line)
+    return 1 if failures else 0
 
 
 def cmd_agree(args) -> int:
@@ -305,7 +335,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--runs", type=int, default=1)
     s.add_argument("--batch", action="store_true")
     s.add_argument("--structured", action="store_true")
-    s.add_argument("--cap", type=float, help="stop sending when the estimated cost reaches this many USD")
+    s.add_argument("--cap", type=float, help="online: stop sending when the estimated cost reaches this many "
+                   "USD; with --batch: refuse to submit if the estimated cost (50% rate) exceeds it")
     s.add_argument("--foreground", action="store_true")
     s.add_argument("--accept-pii", action="store_true")
     s.set_defaults(func=cmd_run)
@@ -316,6 +347,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("collect", help="collect ended batches")
     s.add_argument("project_dir")
+    s.add_argument("--abandon", metavar="BATCH_ID", help="stop tracking a stuck batch (needs --yes)")
+    s.add_argument("--yes", action="store_true", help="confirm --abandon")
     s.set_defaults(func=cmd_collect)
 
     s = sub.add_parser("agree", help="inter-rater agreement across runs")

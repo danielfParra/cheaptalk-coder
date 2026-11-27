@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sys
 from datetime import datetime, timezone
@@ -82,6 +83,39 @@ def _save_meta(directory: Path, meta: dict) -> None:
     if path.exists() and json.loads(path.read_text(encoding="utf-8")).get("batch_id") != meta["batch_id"]:
         raise RuntimeError(f"Batch file {path} belongs to a different batch id; refusing to overwrite it.")
     _write_json(path, meta)
+
+
+def abandon_batch(directory: Path, batch_id: str) -> dict:
+    """Mark a batch as abandoned (local bookkeeping only: no provider call, the meta file is kept)."""
+    meta = _load_meta(directory, batch_id)
+    if meta.get("status") == "collected":
+        raise ValueError(f"Batch {batch_id} is already collected; there is nothing to abandon.")
+    meta["status"] = "abandoned"
+    meta["abandoned_utc"] = datetime.now(timezone.utc).isoformat()
+    _save_meta(directory, meta)
+    return meta
+
+
+def estimate_batch_cost(spec: RunSpec, directory: Path | None = None) -> float:
+    """Upper-bound USD cost of submitting `spec` as batches: every row still without a result, for every
+    temperature, at BATCH_DISCOUNT x the standard price. Input tokens are counted at 1 per 3 characters
+    of prompt + message (no tokenizer, so it leans high) and output at the full `max_tokens` limit,
+    which is the most the provider can bill. Raises ValueError if no price is known."""
+    price = PRICES.get(spec.generation.model)
+    if price is None:
+        raise ValueError(f"No price is known for model {spec.generation.model}.")
+    directory = Path(directory) if directory is not None else run_dir(spec)
+    prompt_chars = len(assembled_prompt(spec))
+    total = 0.0
+    for temperature in effective_temperatures(spec):
+        done = ResultFile(directory / result_filename(temperature, batch=True), spec.label_keys,
+                          spec.dataset.keep_cols).done_ids()
+        for row in spec.dataset.rows:
+            if row.row_id in done:
+                continue
+            chars = prompt_chars + len(user_message(row.message, row.game))
+            total += (math.ceil(chars / 3) * price[0] + spec.generation.max_tokens * price[1]) / 1e6
+    return BATCH_DISCOUNT * total
 
 
 def _same_temperature(a, b) -> bool:
@@ -202,6 +236,8 @@ def _poll(meta: dict, client):
 
 def batch_status(directory, batch_id: str, client) -> str:
     meta = _load_meta(directory, batch_id)
+    if meta["status"] == "abandoned":
+        return "abandoned"  # local decision: never asks the provider
     status, _ = _poll(meta, client)
     if meta["status"] != "collected":  # a collected batch stays collected
         meta["status"] = status
@@ -329,6 +365,8 @@ def collect_batch(spec: RunSpec, batch_id: str, client, directory: Path | None =
     meta = _load_meta(directory, batch_id)
     if meta["status"] == "collected":
         return RunSummary()  # collecting twice adds nothing: no tokens, cost or error lines
+    if meta["status"] == "abandoned":
+        return RunSummary()  # skipped on purpose: no provider call, nothing written
     status, raw = _poll(meta, client)
     meta["status"] = status
     _save_meta(directory, meta)
