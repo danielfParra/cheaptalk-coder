@@ -5,7 +5,7 @@ import json
 import math
 
 APP_VERSION = "1.0.1"
-CATALOG_DATE = "2026-10-29"
+CATALOG_DATE = "2026-11-26"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
@@ -17,7 +17,14 @@ class ModelSpec:
     temperature: str = "never"  # never, always, or none (reasoning disabled)
     thinking_modes: tuple[str, ...] = ()
     max_tokens: int = 32768  # conservative app cap, not the provider's full limit
+    default_max_tokens: int = 8192  # suggested starting value; Gemini 4 thinking counts against output
+    structured_output: str = "optional"  # or "recommended": prefer it over prompt-only JSON
+    status: str = "current"  # current, preview, or shutdown:YYYY-MM-DD
 
+
+# Gemini 4: thinking cannot be turned off and counts against output, so give it room.
+GEMINI4 = dict(max_tokens=65536, default_max_tokens=32768, structured_output="recommended")
+GPT62 = dict(structured_output="recommended")
 
 MODELS = {
     "gpt-6-luna": ModelSpec("chatgpt", ("none",) + EFFORTS, "low", "none"),
@@ -27,14 +34,28 @@ MODELS = {
     "gpt-5.4-mini": ModelSpec("chatgpt", ("none", "low", "medium", "high", "xhigh"), "none", "none"),
     "gpt-5.4": ModelSpec("chatgpt", ("none", "low", "medium", "high", "xhigh"), "none", "none"),
     "gpt-5.2": ModelSpec("chatgpt", ("none", "low", "medium", "high", "xhigh"), "none", "none"),
+    "gpt-6.2-astra": ModelSpec("chatgpt", EFFORTS, "low", **GPT62),
+    "gpt-6.2-sol": ModelSpec("chatgpt", EFFORTS, "low", **GPT62),
+    "gpt-6-sol": ModelSpec("chatgpt", ("none",) + EFFORTS, "medium", "none"),
+    "gpt-5.6-sol": ModelSpec("chatgpt", ("none",) + EFFORTS, "medium", "none"),
+    "gpt-5.6-terra": ModelSpec("chatgpt", ("none",) + EFFORTS, "medium", "none"),
+    "gpt-5.6-luna": ModelSpec("chatgpt", ("none",) + EFFORTS, "medium", "none"),
+    "gpt-5.5": ModelSpec("chatgpt", ("none", "low", "medium", "high", "xhigh"), "medium", "none"),
+    "gemini-4-neon": ModelSpec("gemini", ("low", "medium", "high", "xhigh"), "high", **GEMINI4),
+    "gemini-4-hydrogen": ModelSpec("gemini", ("low", "medium", "high", "xhigh"), "high", **GEMINI4),
+    "gemini-4-carbon": ModelSpec("gemini", ("low", "medium", "high"), "medium", **GEMINI4),
+    "gemini-3.6-flash": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "medium"),
+    "gemini-3.1-flash-lite": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "minimal",
+                                       status="shutdown:2027-05-07"),
     "gemini-3.8-flash": ModelSpec("gemini", ("low", "medium", "high"), "medium"),
-    "gemini-4-argon": ModelSpec("gemini", ("low", "medium", "high"), "medium"),
+    "gemini-4-argon": ModelSpec("gemini", ("low", "medium", "high"), "medium", **GEMINI4),
     "gemini-3.5-flash-lite": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "minimal"),
-    "gemini-3.1-pro-preview": ModelSpec("gemini", ("low", "medium", "high"), "high"),
-    "gemini-3-flash-preview": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "high"),
+    "gemini-3.1-pro-preview": ModelSpec("gemini", ("low", "medium", "high"), "high", status="preview"),
+    "gemini-3-flash-preview": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "high", status="preview"),
     "claude-sonnet-5-5": ModelSpec("claude", EFFORTS, "high", thinking_modes=("adaptive", "between_tools")),
     "claude-haiku-5-5": ModelSpec("claude", EFFORTS, "medium", thinking_modes=("adaptive",)),
     "claude-opus-5-5": ModelSpec("claude", EFFORTS, "medium", thinking_modes=("adaptive",)),
+    "claude-fable-5-2": ModelSpec("claude", EFFORTS, "high", thinking_modes=("adaptive",)),
     "claude-fable-5-1": ModelSpec("claude", EFFORTS, "high", thinking_modes=("adaptive",)),
     "claude-sonnet-4-6": ModelSpec("claude", ("low", "medium", "high", "max"), "high", "disabled", ("adaptive", "disabled")),
     "claude-opus-4-6": ModelSpec("claude", ("low", "medium", "high", "max"), "high", "disabled", ("adaptive", "disabled")),
@@ -87,7 +108,8 @@ class GenerationConfig:
                 "app_version": APP_VERSION, "catalog_date": CATALOG_DATE}
 
 
-def request_payload(config, prompt, user_message, temperature=None, *, batch=False, cache_user_message=False):
+def request_payload(config, prompt, user_message, temperature=None, *, batch=False, cache_user_message=False,
+                    structured_schema=None, style="paper"):
     """The same payload builder is used for normal requests and batch requests.
 
     Prompt caching: the instructions come first and the per-row text last, so the
@@ -97,7 +119,14 @@ def request_payload(config, prompt, user_message, temperature=None, *, batch=Fal
     that several requests of the same run reuse. OpenAI caches the prefix
     automatically; `prompt_cache_key` only routes identical prompts together.
     Gemini caches implicitly. Prompts below the provider's minimum size are not cached.
+
+    `style="paper"` reproduces Code/text_llms_new.py: Gemini gets the prompt and the row in
+    one `contents` string and no system_instruction. Claude and OpenAI are unchanged.
+    `style="system"` is v1.0.1. `structured_schema` (a JSON schema dict) asks the provider
+    for schema-constrained JSON.
     """
+    if style not in ("paper", "system"):
+        raise ValueError(f"Unknown request style: {style}")
     config.validate(temperature)
     provider = config.spec.provider
     params = {"model": config.model}
@@ -115,12 +144,24 @@ def request_payload(config, prompt, user_message, temperature=None, *, batch=Fal
         params.update(max_tokens=config.max_tokens,
                       system=[{"type": "text", "text": prompt, "cache_control": breakpoint_}],
                       messages=[{"role": "user", "content": content}], thinking={"type": config.thinking})
-        if config.effort:
-            params["output_config"] = {"effort": config.effort}
+        output_config = {"effort": config.effort} if config.effort else {}
+        if structured_schema is not None:
+            output_config["format"] = {"type": "json_schema", "schema": structured_schema}
+        if output_config:
+            params["output_config"] = output_config
     else:
-        params.update(contents=user_message, config={"system_instruction": prompt,
-                      "max_output_tokens": config.max_tokens,
-                      "thinking_config": {"thinking_level": config.effort}})
+        gen = {"max_output_tokens": config.max_tokens, "thinking_config": {"thinking_level": config.effort}}
+        if style == "paper":
+            params["contents"] = prompt + "\n\n" + user_message
+        else:
+            params["contents"] = user_message
+            gen = {"system_instruction": prompt, **gen}
+        if structured_schema is not None:
+            gen.update(response_mime_type="application/json", response_schema=structured_schema)
+        params["config"] = gen
+    if provider == "chatgpt" and structured_schema is not None:
+        params["response_format"] = {"type": "json_schema",
+                                     "json_schema": {"name": "labels", "schema": structured_schema, "strict": True}}
     return params
 
 

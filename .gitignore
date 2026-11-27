@@ -4,3 +4,4 @@ __pycache__/
 projects/
 *.egg-info/
 .pytest_cache/
+.superpowers/
