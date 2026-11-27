@@ -51,7 +51,7 @@ class ResultFile:
     def append(self, rows: list[dict]) -> None:
         merged = self.rows() + list(rows)
         df = pd.DataFrame(merged, columns=self.columns)
-        df = df.drop_duplicates(subset="row_id", keep="last")
+        df = df.drop_duplicates(subset="row_id", keep="last").sort_values("row_id", kind="stable")  # file in row order, as Code/ writes it
         tmp = self.path.with_suffix(".csv.tmp")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(tmp, index=False, encoding="utf-8")

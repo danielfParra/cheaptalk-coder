@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest==9.2.0"]
+dev = ["pytest==9.2.0", "matplotlib==3.11.2", "python-dotenv==1.2.4"]
 
 [project.scripts]
 llmcoder = "llmcoder.cli:main"
