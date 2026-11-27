@@ -24,7 +24,7 @@ from typing import Callable
 from llmcoder.catalog import GenerationConfig, request_payload, run_fingerprint
 from llmcoder.dataset import Dataset, load_dataset
 from llmcoder.parse import ParseError, parse_answer
-from llmcoder.prices import PRICES
+from llmcoder.prices import PRICES, token_cost
 from llmcoder.prompt import CODE_ORDER, MANUSCRIPT_ORDER, PromptSections, assemble_prompt, user_message
 from llmcoder.providers import FatalError, Provider, with_retry
 from llmcoder.results import ResultFile, make_row, replace_with_retry, result_filename
@@ -230,8 +230,7 @@ def run_online(spec: RunSpec, provider: Provider, *, directory: Path | None = No
                         summary.cached_tokens += comp.cached_tokens
                         summary.output_tokens += comp.output_tokens
                         if price is not None:  # cached tokens priced at the input rate (conservative)
-                            summary.est_cost_usd += (comp.input_tokens * price[0]
-                                                     + comp.output_tokens * price[1]) / 1e6
+                            summary.est_cost_usd += token_cost(price, comp.input_tokens, comp.output_tokens)
                         try:
                             labels = parse_answer(comp.text, spec.label_keys, spec.label_aliases)
                         except ParseError as e:

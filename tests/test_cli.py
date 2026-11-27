@@ -322,11 +322,12 @@ BATCH = ["--model", "claude-haiku-5-5", "--strategy", "few-shot", "--batch"]
 
 def test_batch_cap_under_the_cap_submits(env, monkeypatch, capsys):
     proj = _ready(env)
-    calls = []
-    monkeypatch.setattr(cli, "sdk_client", lambda provider, key: "client")
-    monkeypatch.setattr(cli, "submit_batch", lambda spec, t, client: calls.append(t) or "batch_x")
-    assert cli.main(["run", str(proj), *BATCH, "--cap", "5"]) == 0
-    assert calls == [None] and "batch_x" in capsys.readouterr().out
+    from tests.test_batch import FakeClaude
+    client = FakeClaude()
+    monkeypatch.setattr(cli, "sdk_client", lambda provider, key: client)
+    assert cli.main(["run", str(proj), *BATCH, "--cap", "5"]) == 0  # the real submit_batch runs on the fake SDK
+    assert len(client.created) == 1 and len(client.created[0]["requests"]) == 3
+    assert "msgbatch_1" in capsys.readouterr().out
 
 
 def test_batch_cap_over_the_cap_refuses_before_any_provider_call(env, monkeypatch):

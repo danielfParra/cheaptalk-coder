@@ -2,6 +2,11 @@
 
 PRICES_DATE = "2026-11-26"
 
+def token_cost(price: tuple[float, float], input_tokens: float, output_tokens: float) -> float:
+    """USD for the given token counts at `price` (USD per 1M tokens: input, output)."""
+    return (input_tokens * price[0] + output_tokens * price[1]) / 1e6
+
+
 PRICES: dict[str, tuple[float, float]] = {
     # Claude
     "claude-haiku-5-5": (0.10, 0.50),  # prompts up to 100K tokens

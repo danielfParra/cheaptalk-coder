@@ -42,7 +42,7 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
 4. **Parse failures are retried, not saved as `error` rows during the run.** Code/ writes an `error` row and
    moves on. The engine logs the failure in `errors.jsonl`, leaves the row out of the result file, and a
    resumed run codes it again. `llmcoder export` appends an `error` row only for rows that still fail, so
-   exported files match Code/'s shape.
+   exported files (with `--paper`) match Code/'s shape.
 5. **Rows are coded concurrently** (thread pool) with 429/5xx backoff; results are still written atomically
    and sorted by `row_id`.
 6. **JSON `true`/`null` parsing.** After `literal_eval` fails, the answer is parsed as JSON, so `true`,
@@ -62,8 +62,8 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
 
 ## Paper re-runs
 
-- For paper re-runs, `init` without `--keep-col` so files match Code/'s columns. Keep columns stay in the export
-  when given, because the merge step needs them.
+- For paper re-runs, export with `--paper`: keep columns (from `init --keep-col`) are left out, so files match
+  Code/'s columns. A plain export keeps them, because the merge step needs them.
 - `init --labels-from-paper managerial_leadership_Jordi_Cooper` without `--game-col` uses the CSV's `game` column
   when it has one (Code/ line 703 always sends it) and says so.
 - A NaN `game` gives no preamble (Code/ would send "Game nan"); the paper data has none.

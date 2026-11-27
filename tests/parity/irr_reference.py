@@ -1,5 +1,6 @@
-"""Verbatim copy of `binarize`, `compute_alpha_across_temps` (plus `interpretation`) and
-`load_temp_files` from ANALYSIS/IRR_analysis/llm_irr.py, lines 49-62, 65-102 and 104-162.
+"""Copy of `binarize`, `compute_alpha_across_temps` (plus `interpretation`), the rater helpers
+(`TOKEN_RE`, `split_token`, `token_sort_key`, `select_raters`) and `load_temp_files` from
+ANALYSIS/IRR_analysis/llm_irr.py, as edited for models without temperature (run tokens `-r{n}`).
 Deviation in `load_temp_files`: the results root is a parameter (`results`) instead of the
 module-level `RESULTS = Path(__file__).parent.parent / "Results"` (llm_irr.py line 21).
 Copied rather than imported because importing llm_irr runs `OUT.mkdir(...)` inside ANALYSIS

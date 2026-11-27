@@ -110,6 +110,8 @@ def test_real_results_tree_gives_identical_outputs(scripts):
     if not real.exists():
         pytest.skip("no Results folder")
     s = scripts
+    guarded = [real, IRR_DIR]
+    before = max(p.stat().st_mtime_ns for r in guarded for p in r.rglob("*"))
     s.irr.RESULTS = s.old_irr.RESULTS = s.inter.RESULTS = s.old_inter.RESULTS = real
     checked = with_alpha = 0
     for llm in s.irr.LLMS:
@@ -135,6 +137,7 @@ def test_real_results_tree_gives_identical_outputs(scripts):
             assert (old is None) == (new is None)
             if old is not None:
                 pd.testing.assert_frame_equal(old, new)
+    assert max(p.stat().st_mtime_ns for r in guarded for p in r.rglob("*")) == before  # read-only
 
 
 # ---------------------------------------------------------------- models without temperature

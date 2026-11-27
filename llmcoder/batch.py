@@ -17,7 +17,7 @@ from pathlib import Path
 
 from llmcoder.catalog import request_payload
 from llmcoder.parse import ParseError, parse_answer
-from llmcoder.prices import PRICES
+from llmcoder.prices import PRICES, token_cost
 from llmcoder.prompt import user_message
 from llmcoder.providers import (Completion, FatalError, check_gemini_finish, claude_completion,
                                 gemini_completion, _need_text)
@@ -100,7 +100,8 @@ def estimate_batch_cost(spec: RunSpec, directory: Path | None = None) -> float:
     """Upper-bound USD cost of submitting `spec` as batches: every row still without a result, for every
     temperature, at BATCH_DISCOUNT x the standard price. Input tokens are counted at 1 per 3 characters
     of prompt + message (no tokenizer, so it leans high) and output at the full `max_tokens` limit,
-    which is the most the provider can bill. Raises ValueError if no price is known."""
+    which is the most the provider can bill. Same per-token formula as the cost reported at run and collect
+    time (`prices.token_cost`). Raises ValueError if no price is known."""
     price = PRICES.get(spec.generation.model)
     if price is None:
         raise ValueError(f"No price is known for model {spec.generation.model}.")
@@ -114,7 +115,7 @@ def estimate_batch_cost(spec: RunSpec, directory: Path | None = None) -> float:
             if row.row_id in done:
                 continue
             chars = prompt_chars + len(user_message(row.message, row.game))
-            total += (math.ceil(chars / 3) * price[0] + spec.generation.max_tokens * price[1]) / 1e6
+            total += token_cost(price, math.ceil(chars / 3), spec.generation.max_tokens)
     return BATCH_DISCOUNT * total
 
 
@@ -410,8 +411,7 @@ def collect_batch(spec: RunSpec, batch_id: str, client, directory: Path | None =
             summary.cached_tokens += comp.cached_tokens
             summary.output_tokens += comp.output_tokens
             if price is not None:  # cached tokens at the input rate (as online), times the batch discount
-                summary.est_cost_usd += BATCH_DISCOUNT * (comp.input_tokens * price[0]
-                                                          + comp.output_tokens * price[1]) / 1e6
+                summary.est_cost_usd += BATCH_DISCOUNT * token_cost(price, comp.input_tokens, comp.output_tokens)
             try:
                 labels = parse_answer(comp.text, spec.label_keys, spec.label_aliases)
             except ParseError as e:
