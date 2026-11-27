@@ -134,6 +134,12 @@ def _write_json(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
+def append_error(directory: Path, row_id: int | None, temperature, message: str) -> None:
+    with open(Path(directory) / "errors.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"row_id": row_id, "temperature": temperature, "error": message},
+                           ensure_ascii=False) + "\n")
+
+
 def run_online(spec: RunSpec, provider: Provider, *, progress: Callable[[dict], None] | None = None,
                sleep=time.sleep, rand=random.uniform) -> RunSummary:
     """Code the missing rows for each temperature. All bookkeeping and file writes happen in this
@@ -183,9 +189,7 @@ def run_online(spec: RunSpec, provider: Provider, *, progress: Callable[[dict], 
 
         def log_error(row_id: int, message: str):
             summary.failed[row_id] = message
-            with open(directory / "errors.jsonl", "a", encoding="utf-8") as f:
-                f.write(json.dumps({"row_id": row_id, "temperature": temperature, "error": message},
-                                   ensure_ascii=False) + "\n")
+            append_error(directory, row_id, temperature, message)
 
         iterator = iter(todo)
         inflight: dict[Future, object] = {}

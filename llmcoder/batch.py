@@ -1,0 +1,351 @@
+"""Batch submit / status / collect for Claude, OpenAI and Gemini.
+
+`client` is the raw SDK client (`providers.sdk_client`): `anthropic.Anthropic`, `openai.OpenAI` or
+`google.genai.Client`. Each submitted batch is tracked in `run_dir/batches/<safe_batch_id>.json`
+(the real id is stored inside; Gemini ids contain "/"). Request params are built by the same
+`request_payload` as the online runner, with `batch=True`.
+"""
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+
+from llmcoder.catalog import request_payload
+from llmcoder.parse import ParseError, parse_answer
+from llmcoder.prices import PRICES
+from llmcoder.prompt import user_message
+from llmcoder.providers import (Completion, FatalError, LIMIT_MSG, claude_completion, gemini_completion,
+                                _need_text)
+from llmcoder.results import ResultFile, make_row, result_filename
+from llmcoder.run import (RunSpec, RunSummary, _structured_schema, _write_json, append_error, assembled_prompt,
+                          effective_temperatures, run_dir)
+
+GEMINI_INLINE_MAX_BYTES = 20 * 1024 * 1024  # inline requests must stay under 20 MB, else upload a file
+# Batch APIs of all three providers bill at half the standard price (24 h turnaround), so cost
+# estimates for batch results are 0.5 x the standard prices in `PRICES`.
+BATCH_DISCOUNT = 0.5
+
+_PENDING_GEMINI = {"JOB_STATE_UNSPECIFIED", "JOB_STATE_QUEUED", "JOB_STATE_PENDING", "JOB_STATE_RUNNING",
+                   "JOB_STATE_CANCELLING", "JOB_STATE_PAUSED", "JOB_STATE_UPDATING"}
+
+
+class BatchPendingError(RuntimeError):
+    def __init__(self, temperature, batch_id: str):
+        self.batch_id = batch_id
+        super().__init__(f"A batch for temperature {temperature} is still pending ({batch_id}). "
+                         "Collect it (or wait for it to end) before submitting another.")
+
+
+class BatchNotReadyError(RuntimeError):
+    pass
+
+
+def temp_to_id_token(temp) -> str:
+    """Safe token for custom_id (only [a-zA-Z0-9_-]); same formula as Code/text_llms_new.py."""
+    if temp is None:
+        return "default"
+    return str(temp).replace(".", "p").replace("-", "m")
+
+
+def _safe_name(batch_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]", "_", batch_id)
+
+
+def _batches_dir(directory: Path) -> Path:
+    return Path(directory) / "batches"
+
+
+def _meta_path(directory: Path, batch_id: str) -> Path:
+    return _batches_dir(directory) / f"{_safe_name(batch_id)}.json"
+
+
+def _load_meta(directory: Path, batch_id: str) -> dict:
+    path = _meta_path(directory, batch_id)
+    if not path.exists():
+        raise FileNotFoundError(f"No batch file for {batch_id} in {_batches_dir(directory)}.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _save_meta(directory: Path, meta: dict) -> None:
+    _batches_dir(directory).mkdir(parents=True, exist_ok=True)
+    _write_json(_meta_path(directory, meta["batch_id"]), meta)
+
+
+def _same_temperature(a, b) -> bool:
+    return (a is None and b is None) or (a is not None and b is not None and a == b)
+
+
+# ---------------------------------------------------------------- submit
+def submit_batch(spec: RunSpec, temperature, client) -> str:
+    directory = run_dir(spec)
+    directory.mkdir(parents=True, exist_ok=True)
+    temperature = temperature if spec.generation.allows_temperature else None
+    for path in _batches_dir(directory).glob("*.json"):
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        if meta.get("status") == "pending" and _same_temperature(meta.get("temperature"), temperature):
+            raise BatchPendingError(temperature, meta["batch_id"])
+
+    done = ResultFile(directory / result_filename(temperature, batch=True), spec.label_keys,
+                      spec.dataset.keep_cols).done_ids()
+    rows = [r for r in spec.dataset.rows if r.row_id not in done]
+    if not rows:
+        raise ValueError("Nothing to submit: every row already has a result for this temperature.")
+    token = temp_to_id_token(temperature)
+    prompt, schema = assembled_prompt(spec), _structured_schema(spec)
+    provider = spec.generation.spec.provider
+    rowmap: dict[str, int] = {}
+    requests: list[tuple[str, dict]] = []
+    for row in rows:
+        custom_id = f"t{token}_r{row.row_id}"
+        rowmap[custom_id] = row.row_id
+        requests.append((custom_id, request_payload(spec.generation, prompt, user_message(row.message, row.game),
+                                                    temperature, batch=True, structured_schema=schema)))
+
+    mode = "file"
+    if provider == "claude":
+        batch_id = client.messages.batches.create(
+            requests=[{"custom_id": cid, "params": params} for cid, params in requests]).id
+    elif provider == "chatgpt":
+        path = directory / f"batch_input_temp{token}.jsonl"
+        path.write_text("".join(json.dumps({"custom_id": cid, "method": "POST", "url": "/v1/chat/completions",
+                                            "body": params}, ensure_ascii=False) + "\n"
+                                for cid, params in requests), encoding="utf-8")
+        with open(path, "rb") as fh:
+            input_file = client.files.create(file=fh, purpose="batch")
+        batch_id = client.batches.create(input_file_id=input_file.id, endpoint="/v1/chat/completions",
+                                         completion_window="24h").id
+    elif provider == "gemini":
+        # The model is passed separately; the rest of the payload is the request.
+        inline = [{k: v for k, v in params.items() if k != "model"} for _, params in requests]
+        if len(json.dumps(inline).encode("utf-8")) < GEMINI_INLINE_MAX_BYTES:
+            mode = "inline"
+            batch_id = client.batches.create(model=spec.generation.model, src=inline,
+                                             config={"display_name": f"llmcoder-{token}"}).name
+        else:
+            path = directory / f"batch_input_temp{token}.jsonl"
+            path.write_text("".join(
+                json.dumps({"key": cid, "request": _gemini_file_request(req)}, ensure_ascii=False) + "\n"
+                for (cid, _), req in zip(requests, inline)), encoding="utf-8")
+            uploaded = client.files.upload(file=str(path),
+                                           config={"display_name": path.name, "mime_type": "jsonl"})
+            batch_id = client.batches.create(model=spec.generation.model, src=uploaded.name,
+                                             config={"display_name": f"llmcoder-{token}"}).name
+    else:
+        raise ValueError(f"Unknown provider: {provider}")
+
+    _save_meta(directory, {"batch_id": batch_id, "provider": provider, "temperature": temperature,
+                           "rowmap": rowmap, "mode": mode, "status": "pending",
+                           "submitted_utc": datetime.now(timezone.utc).isoformat()})
+    return batch_id
+
+
+def _gemini_file_request(req: dict) -> dict:
+    """REST shape of a request line for the Gemini batch input file."""
+    return {"contents": [{"role": "user", "parts": [{"text": req["contents"]}]}],
+            "generation_config": req["config"]}
+
+
+# ---------------------------------------------------------------- status
+def _poll(meta: dict, client):
+    """Return (normalized status, raw SDK batch object)."""
+    provider, batch_id = meta["provider"], meta["batch_id"]
+    if provider == "claude":
+        raw = client.messages.batches.retrieve(batch_id)
+        return ("ended" if raw.processing_status == "ended" else "pending"), raw
+    if provider == "chatgpt":
+        raw = client.batches.retrieve(batch_id)
+        s = raw.status
+        if s == "completed":
+            return "ended", raw
+        if s == "expired":
+            return "expired", raw
+        if s in ("failed", "cancelled"):
+            return "failed", raw
+        return "pending", raw
+    raw = client.batches.get(name=batch_id)
+    state = getattr(raw.state, "name", str(raw.state))
+    if state in ("JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED"):
+        return "ended", raw
+    if state == "JOB_STATE_EXPIRED":
+        return "expired", raw
+    if state in _PENDING_GEMINI:
+        return "pending", raw
+    return "failed", raw
+
+
+def batch_status(directory, batch_id: str, client) -> str:
+    meta = _load_meta(directory, batch_id)
+    status, _ = _poll(meta, client)
+    if meta["status"] != "collected":  # a collected batch stays collected
+        meta["status"] = status
+        _save_meta(directory, meta)
+    return status
+
+
+# ---------------------------------------------------------------- collect
+def _openai_body_completion(body: dict) -> Completion:
+    """Same extraction as v1.0.1 `get_openai_response_text`, plus usage, on a JSON response body."""
+    choices = body.get("choices") or []
+    if not choices or choices[0].get("finish_reason") != "stop":
+        reason = choices[0].get("finish_reason") if choices else "none"
+        raise FatalError(f"No complete answer (finish_reason={reason}). "
+                         "Check the output token limit or provider refusal.")
+    content = (choices[0].get("message") or {}).get("content", "")
+    if isinstance(content, list):
+        content = "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    usage = body.get("usage") or {}
+    cached = ((usage.get("prompt_tokens_details") or {}).get("cached_tokens")) or 0
+    return Completion(_need_text(str(content) if content else ""), usage.get("prompt_tokens") or 0, cached,
+                      usage.get("completion_tokens") or 0, "stop", body.get("model") or "")
+
+
+def _gemini_dict_completion(resp: dict) -> Completion:
+    """A response line of a Gemini batch output file (REST JSON, camelCase)."""
+    cands = resp.get("candidates") or []
+    finish = str(cands[0].get("finishReason", "")) if cands else ""
+    if finish.endswith("MAX_TOKENS"):
+        raise FatalError(LIMIT_MSG)
+    parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+    text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+    u = resp.get("usageMetadata") or {}
+    out = (u.get("candidatesTokenCount") or 0) + (u.get("thoughtsTokenCount") or 0)
+    return Completion(_need_text(text), u.get("promptTokenCount") or 0, u.get("cachedContentTokenCount") or 0,
+                      out, finish, resp.get("modelVersion") or "")
+
+
+def _file_text(file_response) -> str:
+    """Same as v1.0.1 `get_openai_file_text`."""
+    text_attr = getattr(file_response, "text", None)
+    if callable(text_attr):
+        return text_attr()
+    if isinstance(text_attr, str):
+        return text_attr
+    if hasattr(file_response, "read"):
+        data = file_response.read()
+        return data.decode("utf-8") if isinstance(data, bytes) else str(data)
+    if isinstance(file_response, bytes):
+        return file_response.decode("utf-8")
+    return str(file_response)
+
+
+def _claude_results(client, meta, raw):
+    for item in client.messages.batches.results(meta["batch_id"]):
+        res = item.result
+        if res.type == "succeeded":
+            yield item.custom_id, (lambda m=res.message: claude_completion(m))
+        else:
+            yield item.custom_id, f"Batch result was {res.type}."
+
+
+def _openai_results(client, meta, raw):
+    for fid in (raw.output_file_id, getattr(raw, "error_file_id", None)):
+        if not fid:
+            continue
+        for line in _file_text(client.files.content(fid)).splitlines():
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            response = item.get("response") or {}
+            if item.get("error") or response.get("status_code") != 200:
+                detail = item.get("error") or (response.get("body") or {}).get("error") or {}
+                msg = detail.get("code") or detail.get("type") if isinstance(detail, dict) else str(detail)
+                yield item.get("custom_id"), f"Request failed (HTTP {response.get('status_code')}, {msg})."
+            else:
+                yield item.get("custom_id"), (lambda b=response.get("body") or {}: _openai_body_completion(b))
+
+
+def _gemini_results(client, meta, raw):
+    dest = raw.dest
+    if meta.get("mode") == "inline":
+        ids = list(meta["rowmap"])  # inline responses come back in request order
+        for custom_id, item in zip(ids, getattr(dest, "inlined_responses", None) or []):
+            if getattr(item, "error", None) or item.response is None:
+                yield custom_id, f"Request failed ({getattr(item.error, 'message', 'no response')})."
+            else:
+                yield custom_id, (lambda r=item.response: gemini_completion(r))
+    elif getattr(dest, "file_name", None):
+        for line in _file_text(client.files.download(file=dest.file_name)).splitlines():
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            if item.get("error") or not item.get("response"):
+                yield item.get("key"), f"Request failed ({(item.get('error') or {}).get('message', 'no response')})."
+            else:
+                yield item.get("key"), (lambda r=item["response"]: _gemini_dict_completion(r))
+
+
+_RESULTS = {"claude": _claude_results, "chatgpt": _openai_results, "gemini": _gemini_results}
+
+
+def collect_batch(spec: RunSpec, batch_id: str, client) -> RunSummary:
+    directory = run_dir(spec)
+    meta = _load_meta(directory, batch_id)
+    if meta["status"] == "collected":
+        return RunSummary()  # collecting twice adds nothing: no tokens, cost or error lines
+    status, raw = _poll(meta, client)
+    meta["status"] = status
+    _save_meta(directory, meta)
+    if status == "pending":
+        raise BatchNotReadyError(f"Batch {batch_id} is still running. Try again later.")
+
+    temperature, rowmap = meta["temperature"], meta["rowmap"]
+    keep = spec.dataset.keep_cols
+    by_id = {r.row_id: r for r in spec.dataset.rows}
+    result = ResultFile(directory / result_filename(temperature, batch=True), spec.label_keys, keep)
+    already = result.done_ids()
+    price = PRICES.get(spec.generation.model)
+    summary = RunSummary()
+    new_rows: list[dict] = []
+    seen: set[int] = set()
+
+    def fail(row_id, message):
+        if row_id is not None:
+            summary.failed[row_id] = message
+        append_error(directory, row_id, temperature, message)
+
+    if status != "failed" or getattr(raw, "output_file_id", None) or meta["provider"] != "chatgpt":
+        for custom_id, outcome in _RESULTS[meta["provider"]](client, meta, raw):
+            row_id = rowmap.get(custom_id)
+            if row_id is None or row_id not in by_id:
+                fail(None, f"Result for unknown custom_id {custom_id!r} ignored.")
+                continue
+            if row_id in already or row_id in seen:
+                continue  # collected before (idempotent) or duplicate line
+            seen.add(row_id)
+            if isinstance(outcome, str):
+                fail(row_id, outcome)
+                continue
+            try:
+                comp = outcome()
+            except FatalError as e:
+                fail(row_id, str(e)[:300])
+                continue
+            summary.input_tokens += comp.input_tokens
+            summary.cached_tokens += comp.cached_tokens
+            summary.output_tokens += comp.output_tokens
+            if price:  # cached tokens at the input rate (as online), times the batch discount
+                summary.est_cost_usd += BATCH_DISCOUNT * (comp.input_tokens * price[0]
+                                                          + comp.output_tokens * price[1]) / 1e6
+            try:
+                labels = parse_answer(comp.text, spec.label_keys)
+            except ParseError as e:
+                fail(row_id, e.snippet)
+                continue
+            new_rows.append(make_row(labels, by_id[row_id], keep))
+            summary.done += 1
+    # Rows the provider returned nothing for (expired/failed batch, dropped lines).
+    for row_id in rowmap.values():
+        if row_id not in already and row_id not in seen and row_id in by_id:
+            fail(row_id, f"No result returned by the provider batch (status {status}).")
+
+    if new_rows:
+        result.append(new_rows)
+    total = len(spec.dataset.rows)
+    _write_json(directory / "progress.json", {
+        "temperature": temperature, "done": len(already) + summary.done, "total": total,
+        "failed": len(summary.failed), "est_cost_usd": summary.est_cost_usd})
+    meta["status"] = "collected"
+    _save_meta(directory, meta)
+    return summary

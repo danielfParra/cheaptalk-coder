@@ -90,6 +90,19 @@ def _need_text(text):
     return text
 
 
+def claude_completion(r) -> Completion:
+    """Text and usage of a Claude message (online or from a batch result)."""
+    if r.stop_reason == "max_tokens":
+        raise FatalError(LIMIT_MSG)
+    if r.stop_reason == "refusal":
+        raise FatalError("The model refused to answer.")
+    u = r.usage
+    cached, written = u.cache_read_input_tokens or 0, u.cache_creation_input_tokens or 0
+    total = (u.input_tokens or 0) + cached + written
+    text = "\n".join(b.text for b in (r.content or []) if getattr(b, "type", None) == "text")
+    return Completion(_need_text(text), total, cached, u.output_tokens or 0, r.stop_reason or "", r.model or "")
+
+
 class ClaudeProvider:
     def __init__(self, client):
         self.client = client
@@ -98,15 +111,7 @@ class ClaudeProvider:
         # Streaming avoids the SDK's non-streaming timeout limit on larger budgets.
         with self.client.messages.stream(**params) as stream:
             r = stream.get_final_message()
-        if r.stop_reason == "max_tokens":
-            raise FatalError(LIMIT_MSG)
-        if r.stop_reason == "refusal":
-            raise FatalError("The model refused to answer.")
-        u = r.usage
-        cached, written = u.cache_read_input_tokens or 0, u.cache_creation_input_tokens or 0
-        total = (u.input_tokens or 0) + cached + written
-        text = "\n".join(b.text for b in (r.content or []) if getattr(b, "type", None) == "text")
-        return Completion(_need_text(text), total, cached, u.output_tokens or 0, r.stop_reason or "", r.model or "")
+        return claude_completion(r)
 
 
 class OpenAIProvider:
@@ -125,19 +130,23 @@ class OpenAIProvider:
                           u.completion_tokens or 0, "stop", r.model or "")
 
 
+def gemini_completion(r) -> Completion:
+    """Text and usage of a Gemini response (online or from an inline batch result)."""
+    finish = str(r.candidates[0].finish_reason) if r.candidates else ""
+    if finish.endswith("MAX_TOKENS"):
+        raise FatalError(LIMIT_MSG)
+    u = r.usage_metadata
+    out = (u.candidates_token_count or 0) + (getattr(u, "thoughts_token_count", 0) or 0)
+    return Completion(_need_text(r.text), u.prompt_token_count or 0, u.cached_content_token_count or 0,
+                      out, finish, getattr(r, "model_version", "") or "")
+
+
 class GeminiProvider:
     def __init__(self, client):
         self.client = client
 
     def complete(self, params: dict) -> Completion:
-        r = self.client.models.generate_content(**params)
-        finish = str(r.candidates[0].finish_reason) if r.candidates else ""
-        if finish.endswith("MAX_TOKENS"):
-            raise FatalError(LIMIT_MSG)
-        u = r.usage_metadata
-        out = (u.candidates_token_count or 0) + (getattr(u, "thoughts_token_count", 0) or 0)
-        return Completion(_need_text(r.text), u.prompt_token_count or 0, u.cached_content_token_count or 0,
-                          out, finish, getattr(r, "model_version", "") or "")
+        return gemini_completion(self.client.models.generate_content(**params))
 
 
 # One client per key, as in v1.0.1. SDK-level retries are off: with_retry owns them.
@@ -154,6 +163,17 @@ def _openai_client(api_key):
 @lru_cache(maxsize=8)
 def _gemini_client(api_key):
     return genai.Client(api_key=api_key)
+
+
+def sdk_client(provider: str, api_key: str):
+    """The cached raw SDK client (anthropic.Anthropic, openai.OpenAI or genai.Client)."""
+    if provider == "claude":
+        return _claude_client(api_key)
+    if provider == "chatgpt":
+        return _openai_client(api_key)
+    if provider == "gemini":
+        return _gemini_client(api_key)
+    raise ValueError(f"Unknown provider: {provider}")
 
 
 def make_provider(provider: str, api_key: str) -> Provider:
