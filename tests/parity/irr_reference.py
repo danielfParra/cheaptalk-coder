@@ -32,7 +32,7 @@ def compute_alpha_across_temps(
     temp_dfs: dict[str, pd.DataFrame],
     labels: list[str],
 ) -> pd.DataFrame:
-    temps = sorted(temp_dfs.keys(), key=lambda x: float(x))
+    temps = sorted(temp_dfs.keys(), key=token_sort_key)
     if len(temps) < 2:
         return pd.DataFrame()
 
@@ -83,9 +83,46 @@ def compute_alpha_across_temps(
     return pd.DataFrame(rows)
 
 
+# A rater token is the text between "temp" and "_mode" in a file name: a temperature or "default"
+# (models without temperature), optionally followed by "-r{n}" for the n-th repeated run.
+TOKEN_RE = re.compile(r"^(?P<base>\d+(?:\.\d+)?|default)(?:-r(?P<run>\d+))?$")
+
+
+def split_token(token: str) -> tuple[str, int | None]:
+    """'0.5' -> ('0.5', None); 'default-r2' -> ('default', 2)."""
+    m = TOKEN_RE.match(token)
+    run = m.group("run") if m else None
+    return (m.group("base"), int(run) if run else None) if m else (token, None)
+
+
+def token_sort_key(token: str) -> tuple[float, int]:
+    """Numeric base (or +inf for 'default') first, then the run number (a plain token is run 1)."""
+    base, run = split_token(token)
+    return (float("inf") if base == "default" else float(base), run or 1)
+
+
+def select_raters(found: dict) -> dict:
+    """Which files are raters. With >= 2 distinct numeric temperatures among files without a run
+    suffix, exactly those files (the temperatures are the raters). Otherwise the files of a single
+    base temperature, i.e. repeated runs (default, default-r2, ...)."""
+    plain_numeric = {t: f for t, f in found.items() if TOKEN_RE.match(t) and split_token(t)[1] is None
+                     and split_token(t)[0] != "default"}
+    if len(plain_numeric) >= 2:
+        return plain_numeric
+    by_base: dict[str, dict] = {}
+    for t, f in found.items():
+        if TOKEN_RE.match(t):
+            by_base.setdefault(split_token(t)[0], {})[t] = f
+    if not by_base:
+        return {}
+    best = max(by_base, key=lambda b: (len(by_base[b]), b != "default"))  # most runs; numeric wins a tie
+    return by_base[best]
+
+
 def load_temp_files(llm: str, paper: str, strategy: str, results: Path) -> dict[str, pd.DataFrame]:
     """
-    Returns {temp_str: df} for all temperature result files found.
+    Returns {token: df} for the rater files found: normally one per temperature; for models without
+    temperature (token "default"), one per repeated run ("default", "default-r2", ...).
     Uses results_line_batch_* files (produced by batch API), falling back
     to results_line_* (regular line-by-line).
     """
@@ -101,15 +138,15 @@ def load_temp_files(llm: str, paper: str, strategy: str, results: Path) -> dict[
             continue
         if not re.match(r"results_(line_)?(batch_)?temp", f.name):
             continue
-        m = re.search(r"temp([\d.]+)", f.name)
-        if not m:
+        m = re.search(r"temp([^_]+)_mode", f.name)
+        if not m or not TOKEN_RE.match(m.group(1)):
             continue
         temp = m.group(1)
         if temp not in found or "batch" in f.name:
             found[temp] = f
 
     dfs = {}
-    for temp, path in found.items():
+    for temp, path in select_raters(found).items():
         df = pd.read_csv(path)
         if "row_id" not in df.columns:
             # Some older exports (notably GPT trust-promises) omit row_id.

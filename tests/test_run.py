@@ -371,3 +371,35 @@ def test_parse_failure_keeps_snippet_in_errors_jsonl_not_in_exception_text(tmp_p
     run_online(spec, FakeProvider([ok("SECRET-ANSWER {'a': ")]))
     (line,) = [json.loads(x) for x in (run_dir(spec) / "errors.jsonl").read_text().splitlines()]
     assert line["error"] == "SECRET-ANSWER {'a': "
+
+
+# ---- POSIX path (fcntl.flock). Skipped on Windows, where the msvcrt path above is the one tested. ----
+@pytest.mark.skipif(sys.platform == "win32", reason="fcntl.flock path: POSIX only")
+def test_posix_flock_second_acquire_refuses(tmp_path):
+    import fcntl
+    with acquire_lock(tmp_path):
+        # flock locks belong to the open file description, so a second open in this process conflicts too
+        fd = os.open(tmp_path / "run.lock", os.O_RDWR)
+        try:
+            with pytest.raises(OSError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+        with pytest.raises(RunLockedError) as e:
+            with acquire_lock(tmp_path):
+                pass
+        assert "run.lock" in str(e.value)
+        assert (tmp_path / "run.lock").read_text() == str(os.getpid())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="fcntl.flock path: POSIX only")
+def test_posix_flock_released_on_exit_and_on_error(tmp_path):
+    with acquire_lock(tmp_path):
+        pass
+    with acquire_lock(tmp_path):  # released on normal exit
+        pass
+    with pytest.raises(KeyError):
+        with acquire_lock(tmp_path):
+            raise KeyError("boom")
+    with acquire_lock(tmp_path):  # released when the block raises
+        pass
