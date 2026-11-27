@@ -1,0 +1,146 @@
+from types import SimpleNamespace as NS
+
+import pytest
+
+from llmcoder import providers
+from llmcoder.providers import (ClaudeProvider, Completion, FatalError, GeminiProvider,
+                                OpenAIProvider, with_retry)
+from tests.fakes import FakeProvider, ok
+
+
+class HttpErr(Exception):
+    def __init__(self, status_code):
+        super().__init__("boom")
+        self.status_code = status_code
+
+
+def run(responses, **kw):
+    fake = FakeProvider(responses)
+    sleeps, caps = [], []
+
+    def rand(lo, hi):
+        caps.append(hi)
+        return hi / 2
+
+    result = with_retry(lambda: fake.complete({}), sleep=sleeps.append, rand=rand, **kw)
+    return fake, sleeps, caps, result
+
+
+def test_retry_then_success():
+    fake, sleeps, caps, result = run([HttpErr(429)] * 3 + [ok("x")])
+    assert result.text == "x" and len(fake.calls) == 4
+    assert len(sleeps) == 3 and caps == sorted(caps) and caps == [1.0, 2.0, 4.0]
+    assert all(s <= c for s, c in zip(sleeps, caps))
+
+
+def test_cap_is_respected():
+    _, _, caps, _ = run([HttpErr(503)] * 4 + [ok()], base=10.0, cap=15.0)
+    assert caps == [10.0, 15.0, 15.0, 15.0]
+
+
+def test_connection_error_retried():
+    fake, sleeps, _, _ = run([ConnectionError("x"), TimeoutError("y"), ok()])
+    assert len(fake.calls) == 3 and len(sleeps) == 2
+
+
+def test_fatal_not_retried():
+    fake = FakeProvider([HttpErr(400), ok()])
+    sleeps = []
+    with pytest.raises(FatalError):
+        with_retry(lambda: fake.complete({}), sleep=sleeps.append)
+    assert len(fake.calls) == 1 and sleeps == []
+
+
+def test_exhausted_attempts_is_fatal():
+    fake = FakeProvider([HttpErr(429)] * 3)
+    with pytest.raises(FatalError, match="3 attempts"):
+        with_retry(lambda: fake.complete({}), attempts=3, sleep=lambda s: None)
+    assert len(fake.calls) == 3
+
+
+def test_refusal_is_fatal():
+    stub = NS(content=[], stop_reason="refusal", usage=NS(input_tokens=1, output_tokens=0,
+              cache_read_input_tokens=0, cache_creation_input_tokens=0), model="m")
+    client = NS(messages=NS(stream=lambda **p: _Stream(stub)))
+    fake = ClaudeProvider(client)
+    sleeps = []
+    with pytest.raises(FatalError, match="refus"):
+        with_retry(lambda: fake.complete({}), sleep=sleeps.append)
+    assert sleeps == []
+
+
+class _Stream:
+    def __init__(self, msg):
+        self.msg = msg
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get_final_message(self):
+        return self.msg
+
+
+def test_usage_mapping_claude():
+    msg = NS(content=[NS(type="text", text="a"), NS(type="thinking", text="no"), NS(type="text", text="b")],
+             stop_reason="end_turn", model="claude-x",
+             usage=NS(input_tokens=10, cache_read_input_tokens=30, cache_creation_input_tokens=5, output_tokens=7))
+    c = ClaudeProvider(NS(messages=NS(stream=lambda **p: _Stream(msg)))).complete({})
+    assert c == Completion("a\nb", 45, 30, 7, "end_turn", "claude-x")
+
+
+def test_usage_mapping_claude_none_fields():
+    msg = NS(content=[NS(type="text", text="a")], stop_reason="end_turn", model="m",
+             usage=NS(input_tokens=10, cache_read_input_tokens=None, cache_creation_input_tokens=None,
+                      output_tokens=None))
+    c = ClaudeProvider(NS(messages=NS(stream=lambda **p: _Stream(msg)))).complete({})
+    assert (c.input_tokens, c.cached_tokens, c.output_tokens) == (10, 0, 0)
+
+
+def test_usage_mapping_openai():
+    resp = NS(choices=[NS(finish_reason="stop", message=NS(content="hi"))], model="gpt-x",
+              usage=NS(prompt_tokens=100, completion_tokens=9, prompt_tokens_details=NS(cached_tokens=64)))
+    client = NS(chat=NS(completions=NS(create=lambda **p: resp)))
+    assert OpenAIProvider(client).complete({}) == Completion("hi", 100, 64, 9, "stop", "gpt-x")
+
+
+def test_openai_non_stop_is_fatal():
+    resp = NS(choices=[NS(finish_reason="length", message=NS(content="hi"))], model="m",
+              usage=NS(prompt_tokens=1, completion_tokens=1, prompt_tokens_details=None))
+    client = NS(chat=NS(completions=NS(create=lambda **p: resp)))
+    with pytest.raises(FatalError):
+        OpenAIProvider(client).complete({})
+
+
+def _gemini(finish="STOP", text="ok"):
+    resp = NS(text=text, model_version="gemini-x", candidates=[NS(finish_reason=finish)],
+              usage_metadata=NS(prompt_token_count=50, cached_content_token_count=20,
+                                candidates_token_count=6, thoughts_token_count=4))
+    return GeminiProvider(NS(models=NS(generate_content=lambda **p: resp)))
+
+
+def test_usage_mapping_gemini():
+    c = _gemini().complete({})
+    assert c == Completion("ok", 50, 20, 10, "STOP", "gemini-x")
+
+
+def test_gemini_max_tokens_is_fatal():
+    with pytest.raises(FatalError, match="limit"):
+        _gemini("FinishReason.MAX_TOKENS").complete({})
+
+
+def test_empty_text_is_fatal():
+    with pytest.raises(FatalError):
+        _gemini(text="  ").complete({})
+
+
+def test_make_provider_caches_clients_and_hides_key():
+    a = providers.make_provider("claude", "sk-test-1")
+    b = providers.make_provider("claude", "sk-test-1")
+    assert a.client is b.client
+    assert providers.make_provider("chatgpt", "k").client is not None
+    assert providers.make_provider("gemini", "k").client is not None
+    with pytest.raises(ValueError):
+        providers.make_provider("nope", "k")
