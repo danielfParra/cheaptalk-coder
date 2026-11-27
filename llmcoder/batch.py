@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import datetime, timezone
@@ -34,12 +35,17 @@ _PENDING_GEMINI = {"JOB_STATE_UNSPECIFIED", "JOB_STATE_QUEUED", "JOB_STATE_PENDI
 class BatchPendingError(RuntimeError):
     def __init__(self, temperature, batch_id: str):
         self.batch_id = batch_id
-        super().__init__(f"A batch for temperature {temperature} is still pending ({batch_id}). "
-                         "Collect it (or wait for it to end) before submitting another.")
+        super().__init__(f"A batch for temperature {temperature} is still pending or not yet collected "
+                         f"({batch_id}). Run collect for it first (or wait for it to end), otherwise "
+                         "every row would be sent and billed twice.")
 
 
 class BatchNotReadyError(RuntimeError):
     pass
+
+
+class BatchCollectError(RuntimeError):
+    """Results cannot be attributed to rows safely; nothing was written."""
 
 
 def temp_to_id_token(temp) -> str:
@@ -58,7 +64,8 @@ def _batches_dir(directory: Path) -> Path:
 
 
 def _meta_path(directory: Path, batch_id: str) -> Path:
-    return _batches_dir(directory) / f"{_safe_name(batch_id)}.json"
+    digest = hashlib.sha256(batch_id.encode("utf-8")).hexdigest()[:8]
+    return _batches_dir(directory) / f"{_safe_name(batch_id)}-{digest}.json"
 
 
 def _load_meta(directory: Path, batch_id: str) -> dict:
@@ -70,7 +77,10 @@ def _load_meta(directory: Path, batch_id: str) -> dict:
 
 def _save_meta(directory: Path, meta: dict) -> None:
     _batches_dir(directory).mkdir(parents=True, exist_ok=True)
-    _write_json(_meta_path(directory, meta["batch_id"]), meta)
+    path = _meta_path(directory, meta["batch_id"])
+    if path.exists() and json.loads(path.read_text(encoding="utf-8")).get("batch_id") != meta["batch_id"]:
+        raise RuntimeError(f"Batch file {path} belongs to a different batch id; refusing to overwrite it.")
+    _write_json(path, meta)
 
 
 def _same_temperature(a, b) -> bool:
@@ -84,7 +94,7 @@ def submit_batch(spec: RunSpec, temperature, client) -> str:
     temperature = temperature if spec.generation.allows_temperature else None
     for path in _batches_dir(directory).glob("*.json"):
         meta = json.loads(path.read_text(encoding="utf-8"))
-        if meta.get("status") == "pending" and _same_temperature(meta.get("temperature"), temperature):
+        if meta.get("status") in ("pending", "ended") and _same_temperature(meta.get("temperature"), temperature):
             raise BatchPendingError(temperature, meta["batch_id"])
 
     done = ResultFile(directory / result_filename(temperature, batch=True), spec.label_keys,
@@ -118,7 +128,9 @@ def submit_batch(spec: RunSpec, temperature, client) -> str:
                                          completion_window="24h").id
     elif provider == "gemini":
         # The model is passed separately; the rest of the payload is the request.
-        inline = [{k: v for k, v in params.items() if k != "model"} for _, params in requests]
+        # `metadata.key` comes back on each inline response, so results are matched by key, not position.
+        inline = [{**{k: v for k, v in params.items() if k != "model"}, "metadata": {"key": cid}}
+                  for cid, params in requests]
         if len(json.dumps(inline).encode("utf-8")) < GEMINI_INLINE_MAX_BYTES:
             mode = "inline"
             batch_id = client.batches.create(model=spec.generation.model, src=inline,
@@ -141,7 +153,7 @@ def submit_batch(spec: RunSpec, temperature, client) -> str:
     return batch_id
 
 
-def _gemini_file_request(req: dict) -> dict:
+def _gemini_file_request(req: dict) -> dict:  # `metadata` is not part of a file line (it has a "key")
     """REST shape of a request line for the Gemini batch input file."""
     return {"contents": [{"role": "user", "parts": [{"text": req["contents"]}]}],
             "generation_config": req["config"]}
@@ -259,8 +271,17 @@ def _openai_results(client, meta, raw):
 def _gemini_results(client, meta, raw):
     dest = raw.dest
     if meta.get("mode") == "inline":
-        ids = list(meta["rowmap"])  # inline responses come back in request order
-        for custom_id, item in zip(ids, getattr(dest, "inlined_responses", None) or []):
+        items = list(getattr(dest, "inlined_responses", None) or [])
+        keys = [(getattr(it, "metadata", None) or {}).get("key") for it in items]
+        if all(keys):
+            ids = keys
+        elif len(items) == len(meta["rowmap"]):
+            ids = list(meta["rowmap"])  # no keys returned: request order, only when counts match
+        else:
+            raise BatchCollectError(
+                f"Gemini returned {len(items)} inline results for {len(meta['rowmap'])} requests and no keys, "
+                "so they cannot be matched to rows. Nothing was written; the batch is not marked collected.")
+        for custom_id, item in zip(ids, items):
             if getattr(item, "error", None) or item.response is None:
                 yield custom_id, f"Request failed ({getattr(item.error, 'message', 'no response')})."
             else:
@@ -305,7 +326,8 @@ def collect_batch(spec: RunSpec, batch_id: str, client) -> RunSummary:
             summary.failed[row_id] = message
         append_error(directory, row_id, temperature, message)
 
-    if status != "failed" or getattr(raw, "output_file_id", None) or meta["provider"] != "chatgpt":
+    has_output = getattr(raw, "output_file_id", None) or getattr(raw, "error_file_id", None)
+    if status != "failed" or has_output or meta["provider"] != "chatgpt":
         for custom_id, outcome in _RESULTS[meta["provider"]](client, meta, raw):
             row_id = rowmap.get(custom_id)
             if row_id is None or row_id not in by_id:

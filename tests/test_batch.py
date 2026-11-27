@@ -24,7 +24,8 @@ class FakeClaude:
 
     def _create(self, **kw):
         self.created.append(kw)
-        return NS(id="msgbatch_1")
+        self.n = getattr(self, "n", 0) + 1
+        return NS(id=f"msgbatch_{self.n}")
 
     def _retrieve(self, batch_id):
         return NS(id=batch_id, processing_status=self.status)
@@ -147,7 +148,7 @@ def test_gemini_inline_and_file_threshold(tmp_path, monkeypatch):
     assert bid == "batches/abc/def"
     kw = c.created[0]
     assert kw["model"] == GEMINI.model and len(kw["src"]) == 5 and not c.uploads
-    assert set(kw["src"][0]) == {"contents", "config"} and "message 0" in kw["src"][0]["contents"]
+    assert set(kw["src"][0]) == {"contents", "config", "metadata"} and "message 0" in kw["src"][0]["contents"]
     f = batch_files(spec)[0]
     assert "/" not in f.name and json.loads(f.read_text(encoding="utf-8"))["batch_id"] == "batches/abc/def"
     # over the threshold: JSONL upload and the uploaded file name as src
@@ -170,10 +171,22 @@ def test_refuse_duplicate_pending(tmp_path):
     c.created.clear()
     submit_batch(spec, 1, c)  # another temperature is fine
     assert len(c.created) == 1
-    # once the first batch ended, the same temperature may be submitted again
-    c.status = "ended"
-    assert batch_status(run_dir(spec), "msgbatch_1", c) == "ended"
-    submit_batch(spec, 0, c)
+    # `ended` (not yet collected) still blocks; failed/expired/collected may be resubmitted
+    for status, blocked in [("pending", True), ("ended", True), ("failed", False), ("expired", False),
+                            ("collected", False)]:
+        for f in batch_files(spec):
+            m = json.loads(f.read_text(encoding="utf-8"))
+            if m["temperature"] == 0:
+                m["status"] = status
+                f.write_text(json.dumps(m), encoding="utf-8")
+        c.created.clear()
+        if blocked:
+            with pytest.raises(BatchPendingError, match="collect"):
+                submit_batch(spec, 0, c)
+            assert not c.created
+        else:
+            submit_batch(spec, 0, c)
+            assert len(c.created) == 1
 
 
 def test_batch_status_mapping(tmp_path):
@@ -274,3 +287,57 @@ def test_sdk_client_cached_and_unknown_provider():
     assert providers.sdk_client("claude", "k") is providers._claude_client("k")
     with pytest.raises(ValueError):
         providers.sdk_client("nope", "k")
+
+
+@pytest.mark.parametrize("status", ["failed", "expired"])
+def test_collect_openai_partial_output_with_error_file(tmp_path, status):
+    spec = make_spec(tmp_path, generation=GPT, temps=(0,), batch=True)
+    c = FakeOpenAI()
+    bid = submit_batch(spec, 0, c)
+    c.status = status
+    c.files_text["out1"] = openai_line("tdefault_r0") + "\n" + openai_line("tdefault_r2") + "\n"
+    c.files_text["err1"] = json.dumps({"custom_id": "tdefault_r1", "response": {"status_code": 500, "body": {}},
+                                       "error": {"code": "batch_expired"}}) + "\n"
+    s = collect_batch(spec, bid, c)
+    assert s.done == 2 and set(s.failed) == {1, 3, 4}
+    df = csv_rows(spec, "results_line_batch_tempdefault_modeuser.csv")
+    assert sorted(df.row_id.astype(int)) == [0, 2]
+    errs = [json.loads(x) for x in (run_dir(spec) / "errors.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert {e["row_id"] for e in errs} == {1, 3, 4}
+    assert "batch_expired" in next(e["error"] for e in errs if e["row_id"] == 1)
+
+
+def test_gemini_inline_matched_by_key_not_position(tmp_path):
+    spec = make_spec(tmp_path, generation=GEMINI, temps=(0,), batch=True)
+    items = [NS(response=gemini_resp('{"a": %d, "b": 0}' % i).response, error=None,
+                metadata={"key": f"tdefault_r{i}"}) for i in (3, 0, 4, 1, 2)]
+    c = FakeGemini(inline=items, state="JOB_STATE_SUCCEEDED")
+    bid = submit_batch(spec, None, c)
+    assert [r["metadata"]["key"] for r in c.created[0]["src"]] == [f"tdefault_r{i}" for i in range(5)]
+    s = collect_batch(spec, bid, c)
+    df = csv_rows(spec, "results_line_batch_tempdefault_modeuser.csv")
+    assert s.done == 5 and {int(r.row_id): r.a for r in df.itertuples()} == {i: str(i) for i in range(5)}
+
+
+def test_gemini_inline_length_mismatch_writes_nothing(tmp_path):
+    spec = make_spec(tmp_path, generation=GEMINI, temps=(0,), batch=True)
+    c = FakeGemini(inline=[gemini_resp(), gemini_resp(), gemini_resp()], state="JOB_STATE_SUCCEEDED")
+    bid = submit_batch(spec, None, c)
+    with pytest.raises(batch_mod.BatchCollectError):
+        collect_batch(spec, bid, c)
+    d = run_dir(spec)
+    assert not (d / "results_line_batch_tempdefault_modeuser.csv").exists()
+    assert not (d / "errors.jsonl").exists()
+    assert read_meta(spec)["status"] == "ended"  # not collected, can be retried
+
+
+def test_meta_files_collision_free_and_not_overwritten(tmp_path):
+    spec = make_spec(tmp_path, generation=GEMINI, temps=(0,), batch=True)
+    d = run_dir(spec)
+    a, b = "batches/a/b", "batches_a_b"
+    assert batch_mod._meta_path(d, a) != batch_mod._meta_path(d, b)
+    batch_mod._save_meta(d, {"batch_id": a, "status": "pending"})
+    path = batch_mod._meta_path(d, a)
+    path.write_text(json.dumps({"batch_id": "other", "status": "pending"}), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="different batch id"):
+        batch_mod._save_meta(d, {"batch_id": a, "status": "ended"})
