@@ -106,7 +106,7 @@ PAPER1 = "managerial_leadership_Jordi_Cooper"
 
 
 @pytest.mark.filterwarnings("ignore::sklearn.exceptions.UndefinedMetricWarning")
-@pytest.mark.filterwarnings("ignore::UserWarning")
+@pytest.mark.filterwarnings("ignore:A single label was found:UserWarning")
 def test_end_to_end_paper1_matches_code(tmp_path, monkeypatch, capsys):
     analysis = Path(ANALYSIS)
     data = analysis / "Data" / PAPER1

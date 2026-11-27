@@ -97,10 +97,11 @@ def abandon_batch(directory: Path, batch_id: str) -> dict:
 
 
 def estimate_batch_cost(spec: RunSpec, directory: Path | None = None) -> float:
-    """Upper-bound USD cost of submitting `spec` as batches: every row still without a result, for every
-    temperature, at BATCH_DISCOUNT x the standard price. Input tokens are counted at 1 per 3 characters
+    """Conservative USD cost of submitting `spec` as batches: every row still without a result, for every
+    temperature, at BATCH_DISCOUNT x the standard price. Input tokens are counted at 1 per 2 characters
     of prompt + message (no tokenizer, so it leans high) and output at the full `max_tokens` limit,
-    which is the most the provider can bill. Same per-token formula as the cost reported at run and collect
+    which is the most the provider bills (Gemini thinking counts inside max_output_tokens; our payload sets
+    no separate thinking budget; PRICES models no long-prompt tiers). A conservative estimate, not a bound. Same per-token formula as the cost reported at run and collect
     time (`prices.token_cost`). Raises ValueError if no price is known."""
     price = PRICES.get(spec.generation.model)
     if price is None:
@@ -115,7 +116,7 @@ def estimate_batch_cost(spec: RunSpec, directory: Path | None = None) -> float:
             if row.row_id in done:
                 continue
             chars = prompt_chars + len(user_message(row.message, row.game))
-            total += token_cost(price, math.ceil(chars / 3), spec.generation.max_tokens)
+            total += token_cost(price, math.ceil(chars / 2), spec.generation.max_tokens)
     return BATCH_DISCOUNT * total
 
 

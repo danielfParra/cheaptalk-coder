@@ -356,7 +356,7 @@ def test_batch_cap_estimate_is_half_the_online_rate_over_all_temperatures(env):
     assert estimate_batch_cost(spec) == pytest.approx(2 * estimate_batch_cost(one))
     price = PRICES[gen.model]
     chars = [len(assembled_prompt(spec)) + len(user_message(r.message, r.game)) for r in spec.dataset.rows]
-    want = sum((-(-c // 3) * price[0] + gen.max_tokens * price[1]) / 1e6 for c in chars)
+    want = sum((-(-c // 2) * price[0] + gen.max_tokens * price[1]) / 1e6 for c in chars)
     assert estimate_batch_cost(one) == pytest.approx(BATCH_DISCOUNT * want)
 
 
@@ -526,11 +526,12 @@ def test_collect_continues_past_a_failing_batch(env, monkeypatch, capsys):
 
     monkeypatch.setattr(cli, "collect_batch", fake_collect)
     capsys.readouterr()
-    assert cli.main(["collect", str(proj)]) == 1
-    out = capsys.readouterr().out
+    assert cli.main(["collect", str(proj)]) == 1  # a real failure outranks "not ready"
+    cap = capsys.readouterr()
     assert seen == ["b1", "b2", "b3"]  # b3 was still collected
-    assert "collected b3" in out
-    assert f"{d.name} batch b1: keys do not match" in out and f"{d.name} batch b2: Batch b2 is still running" in out
+    assert "collected b3" in cap.out
+    assert f"FAILED {d.name} batch b1: BatchCollectError: keys do not match" in cap.err
+    assert f"NOT READY {d.name} batch b2: Batch b2 is still running" in cap.err and "FAILED" not in cap.out
 
 
 def test_collect_all_ok_exits_zero(env, monkeypatch):
@@ -576,3 +577,62 @@ def test_abandon_unknown_batch_is_an_error(env, monkeypatch):
     proj, _ = _run_with_batches(env, monkeypatch)
     with pytest.raises(SystemExit, match="not found"):
         cli.main(["collect", str(proj), "--abandon", "nope", "--yes"])
+
+
+def test_collect_exit_2_when_only_not_ready(env, monkeypatch, capsys):
+    from llmcoder.batch import BatchNotReadyError
+    proj, d = _run_with_batches(env, monkeypatch)
+
+    def fake_collect(spec, batch_id, client, directory=None):
+        raise BatchNotReadyError(f"Batch {batch_id} is still running. Try again later.")
+
+    monkeypatch.setattr(cli, "collect_batch", fake_collect)
+    capsys.readouterr()
+    assert cli.main(["collect", str(proj)]) == 2
+    assert "NOT READY" in capsys.readouterr().err
+
+
+def test_collect_one_missing_key_does_not_stop_the_others(env, monkeypatch, capsys):
+    from types import SimpleNamespace
+    from llmcoder.batch import _save_meta
+    from llmcoder.keys import KeyMissingError
+    proj, d = _run_with_batches(env, monkeypatch, ids=("b1",))
+    _save_meta(d, {"batch_id": "g1", "provider": "gemini", "status": "pending", "temperature": None, "rowmap": {}})
+
+    def get_key(provider):
+        if provider == "gemini":
+            raise KeyMissingError("no gemini key")
+        return "k"
+
+    monkeypatch.setattr(cli, "get_key", get_key)
+    seen = []
+    monkeypatch.setattr(cli, "collect_batch", lambda spec, bid, c, directory=None: seen.append(bid)
+                        or SimpleNamespace(done=0, failed={}, est_cost_usd=0.0))
+    assert cli.main(["collect", str(proj)]) == 1
+    cap = capsys.readouterr()
+    assert seen == ["b1"] and "FAILED" in cap.err and "g1" in cap.err and "no gemini key" in cap.err
+
+
+def test_yes_without_abandon_is_refused(env, monkeypatch):
+    proj, _ = _run_with_batches(env, monkeypatch)
+    with pytest.raises(SystemExit, match="--abandon"):
+        cli.main(["collect", str(proj), "--yes"])
+
+
+def test_batch_cap_is_a_total_across_runs(env, monkeypatch):
+    from llmcoder.batch import estimate_batch_cost
+    from llmcoder.project import load_project, load_project_dataset, load_project_sections
+    from llmcoder.run import RunSpec
+    proj = _ready(env)
+    cfg = load_project(proj)
+    spec = RunSpec(project_dir=proj, dataset=load_project_dataset(cfg), sections=load_project_sections(proj, cfg),
+                   strategy="few-shot", label_keys=cfg["label_keys"],
+                   generation=cli.resolve_generation("claude-haiku-5-5", None, None, []), temperatures=[None])
+    one = estimate_batch_cost(spec)
+    cap = str(one * 1.5)  # each run fits, three do not
+    monkeypatch.setattr(cli, "sdk_client", lambda *a, **k: pytest.fail("no provider client may be built"))
+    monkeypatch.setattr(cli, "submit_batch", lambda *a, **k: pytest.fail("must not submit"))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["run", str(proj), *BATCH, "--runs", "3", "--cap", cap])
+    assert "in total" in str(e.value) and "run-3" in str(e.value)
+    assert not list(proj.glob("runs/*"))

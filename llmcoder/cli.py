@@ -136,12 +136,13 @@ def cmd_run(args) -> int:
                      section_order=cfg.get("section_order", "code"))
              for n in range(1, args.runs + 1)]
     if args.batch and args.cap is not None:  # pre-submit check: the whole batch must fit under the cap
-        for spec in specs:
-            estimate = estimate_batch_cost(spec)
-            if estimate > args.cap:
-                raise SystemExit(f"{spec.run_label}: the batch estimate ${estimate:.4f} (50% batch rate, "
-                                 f"every unfinished row at every temperature) exceeds the cap "
-                                 f"${args.cap}. Nothing was submitted. Raise --cap or code fewer rows.")
+        estimates = [estimate_batch_cost(spec) for spec in specs]
+        total = sum(estimates)
+        if total > args.cap:
+            split = ", ".join(f"{s.run_label} ${e:.4f}" for s, e in zip(specs, estimates))
+            raise SystemExit(f"The batch estimate ${total:.4f} in total ({split}; 50% batch rate, every "
+                             f"unfinished row at every temperature, all runs) exceeds the cap ${args.cap}. "
+                             "Nothing was submitted. Raise --cap or code fewer rows.")
     client = sdk_client(provider, key) if args.batch else None
     live = make_provider(provider, key) if args.foreground and not args.batch else None
     for spec in specs:
@@ -226,23 +227,32 @@ def _abandon(args) -> int:
 def cmd_collect(args) -> int:
     if args.abandon:
         return _abandon(args)
+    if args.yes:
+        raise SystemExit("--yes only confirms --abandon; nothing to confirm here.")
     failures: list[str] = []
+    not_ready = 0
     for d in _run_dirs(Path(args.project_dir)):
         for m in _batch_metas(d):
             if m.get("status") in ("collected", "abandoned"):
                 continue
-            spec = load_spec(d / "spec.json")
-            client = sdk_client(m["provider"], get_key(m["provider"]))
             try:
+                spec = load_spec(d / "spec.json")
+                client = sdk_client(m["provider"], get_key(m["provider"]))
                 s = collect_batch(spec, m["batch_id"], client, directory=d)
-            except (BatchNotReadyError, BatchCollectError) as e:
-                failures.append(f"FAILED {d.name} batch {m['batch_id']}: {e}")
+            except BatchNotReadyError as e:
+                not_ready += 1
+                failures.append(f"NOT READY {d.name} batch {m['batch_id']}: {e}")
+                continue
+            except Exception as e:  # one batch's problem (key, network, collect error) must not stop the rest
+                failures.append(f"FAILED {d.name} batch {m['batch_id']}: {type(e).__name__}: {e}")
                 continue
             print(f"{d.name}: collected {m['batch_id']}: done {s.done}, failed {len(s.failed)}, "
                   f"est. cost ${s.est_cost_usd:.4f}")
     for line in failures:
-        print(line)
-    return 1 if failures else 0
+        print(line, file=sys.stderr)
+    if len(failures) > not_ready:
+        return 1  # a real failure
+    return 2 if not_ready else 0  # only batches still running
 
 
 def cmd_agree(args) -> int:
@@ -336,8 +346,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--runs", type=int, default=1)
     s.add_argument("--batch", action="store_true")
     s.add_argument("--structured", action="store_true")
-    s.add_argument("--cap", type=float, help="online: stop sending when the estimated cost reaches this many "
-                   "USD; with --batch: refuse to submit if the estimated cost (50% rate) exceeds it")
+    s.add_argument("--cap", type=float, help="USD cap for this command. Online: each run stops sending when its "
+                   "estimated cost reaches it. With --batch: refuse to submit anything if the conservative "
+                   "estimate (50% rate) summed over all runs and temperatures exceeds it")
     s.add_argument("--foreground", action="store_true")
     s.add_argument("--accept-pii", action="store_true")
     s.set_defaults(func=cmd_run)

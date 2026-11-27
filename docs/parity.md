@@ -17,7 +17,7 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
 - Answer parsing: first `{` to last `}`, `literal_eval`, key normalization, missing keys filled with 0.
 - `llm_irr.load_temp_files` (copied into the test references) reads the files that `llmcoder export` writes in
   an end-to-end run, with one entry per temperature. `metrics_analysis.paper_evaluation` is fed the file that
-  `export --paper` writes after a fake paper-1 run (`test_paper1_export_feeds_paper_evaluation`), with every
+  `export --paper` writes after a fake paper-1 run (`test_end_to_end_paper1_matches_code`), with every
   output path inside a temp folder.
 - End to end for paper 1 (`test_end_to_end_paper1_matches_code`): prompt, per-row user messages (with the
   `Game {game}` preamble), exported columns (the 16 keys, `original_message`, `row_id`) and the normalization of
@@ -86,11 +86,13 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
   `IRR_analysis/llm_irr.py` and `llm_inter_irr.py`; `tests/test_irr.py` shows that numeric-only data gives
   identical outputs to the previous versions (kept in `tests/parity/legacy/`).
 - Cost cap: online runs stop at `--cap`. Batch runs also take `--cap`, as a pre-submit check: the estimate for
-  every row still to be sent, at every temperature, at 50% of the standard rate, must not exceed the cap, or
-  nothing is submitted. The estimate is an upper bound (1 input token per 3 characters, every row billed
-  at the full output-token limit), so it leans high. A model with no known price is refused with `--cap`.
-- `llmcoder collect` goes on past a batch that fails (`BatchCollectError`, not ready), prints one `FAILED` line
-  per failure (run id, batch id, reason) and exits non-zero. A stuck batch is dropped with
+  every row still to be sent, at every temperature and in every run of the command (`--runs N`, summed), at
+  50% of the standard rate, must not exceed the cap, or nothing is submitted. It is a conservative estimate
+  (1 input token per 2 characters, every row billed at the full output-token limit; Gemini thinking counts
+  inside that limit and `PRICES` has no long-prompt tiers), so it leans high. A model with no known price is refused with `--cap`.
+- `llmcoder collect` goes on past a batch that fails (`BatchCollectError`, not ready), prints one `FAILED` /
+  `NOT READY` line per problem (run id, batch id, reason) on stderr. It exits 1 if any batch really failed
+  (collect error, missing key, network), 2 if the only problem is batches still running, 0 otherwise. A stuck batch is dropped with
   `llmcoder collect PROJECT --abandon BATCH_ID --yes`: the batch file is kept, marked `abandoned` (shown by
   `status`), no provider call is made, `collect` skips it and its rows may be submitted again. If the provider
   still finishes that batch, it will be billed, and its results will not be collected.
