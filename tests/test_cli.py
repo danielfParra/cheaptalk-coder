@@ -185,10 +185,15 @@ def test_export_and_agree_commands(env, monkeypatch, tmp_path):
     fake(monkeypatch, 6)
     cli.main(["run", str(proj), *RUN, "--runs", "2"])
     ids = sorted(f.parent.name for f in result_files(proj))
+    labels = {i: json.loads((proj / "runs" / i / "spec.json").read_text())["run_label"] for i in ids}
     root = tmp_path / "paper"
-    assert cli.main(["export", str(proj), "--run", ids[0], "--paper-layout", str(root),
-                     "--project-name", "proj"]) == 0
-    assert (root / "claude" / "proj" / "fewshot" / "results_line_tempdefault_modeuser.csv").exists()
+    for rid in ids:  # run-1 keeps the plain name, run-2 carries -r2: both can be exported side by side
+        assert cli.main(["export", str(proj), "--run", rid, "--paper-layout", str(root),
+                         "--project-name", "proj"]) == 0
+    folder = root / "claude" / "proj" / "fewshot"
+    assert sorted(f.name for f in folder.glob("*.csv")) == ["results_line_tempdefault-r2_modeuser.csv",
+                                                           "results_line_tempdefault_modeuser.csv"]
+    assert sorted(labels.values()) == ["run-1", "run-2"]
     assert cli.main(["agree", str(proj), "--runs", *ids]) == 0
     assert (proj / "agreement" / "agreement.csv").exists()
 

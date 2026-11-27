@@ -13,7 +13,7 @@ from llmcoder.batch import (BatchCollectError, BatchNotReadyError, BatchPendingE
                             collect_batch, estimate_batch_cost, submit_batch)
 from llmcoder.catalog import MODELS, GenerationConfig
 from llmcoder.dataset import csv_columns
-from llmcoder.export import paper_layout
+from llmcoder.export import ExportConflictError, paper_layout
 from llmcoder.keys import KeyMissingError, get_key, set_key
 from llmcoder.parse import PAPER_ALIASES, PAPER_LABEL_KEYS
 from llmcoder.prices import PRICES
@@ -28,7 +28,7 @@ PROVIDERS = ("claude", "chatgpt", "gemini")
 TEMP_CHOICES = "0, 0.1, 0.5, 1, 1.2"
 PAPER1 = "managerial_leadership_Jordi_Cooper"  # Code/ always sends this paper's `game` column
 _USER_ERRORS = (ValueError, FileNotFoundError, KeyMissingError, RunLockedError, BatchPendingError,
-                BatchNotReadyError, BatchCollectError)
+                BatchNotReadyError, BatchCollectError, ExportConflictError)
 
 
 def resolve_generation(model: str, effort: str | None, thinking: str | None,
@@ -269,7 +269,8 @@ def cmd_export(args) -> int:
     data = json.loads(spec_path.read_text(encoding="utf-8"))
     provider = MODELS[data["generation"]["model"]].provider
     files = paper_layout(d, Path(args.paper_layout), provider, args.project_name,
-                         STRATEGY_FOLDERS[data["strategy"]], include_errors=not args.no_errors)
+                         STRATEGY_FOLDERS[data["strategy"]], include_errors=not args.no_errors, paper=args.paper,
+                         overwrite=args.overwrite)
     for f in files:
         print(f)
     return 0
@@ -362,6 +363,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--paper-layout", required=True, metavar="RESULTS_ROOT")
     s.add_argument("--project-name", required=True)
     s.add_argument("--no-errors", action="store_true")
+    s.add_argument("--paper", action="store_true",
+                   help="leave out the keep columns, so files have exactly the paper's columns")
+    s.add_argument("--overwrite", action="store_true",
+                   help="replace destination files that do not come from this run")
     s.set_defaults(func=cmd_export)
 
     s = sub.add_parser("check-models", help="LIVE: tiny call per model; spends credits")

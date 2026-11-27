@@ -58,9 +58,9 @@ def test_end_to_end_trust_promises(tmp_path, monkeypatch):
     assert cli.main(["export", str(project), "--run", run, "--paper-layout", str(results),
                      "--project-name", PAPER]) == 0
     folder = results / "gpt" / PAPER / STRATEGY_FOLDERS["few-shot"]
-    assert sorted(folder.iterdir()) == [folder / "results_line_temp0_modeuser.csv",
+    assert sorted(folder.glob("*.csv")) == [folder / "results_line_temp0_modeuser.csv",
                                         folder / "results_line_temp1_modeuser.csv"]
-    for f in folder.iterdir():
+    for f in folder.glob("*.csv"):
         out = pd.read_csv(f)
         assert list(out["row_id"]) == list(range(len(df)))
         assert list(out.columns) == [*keys, "original_message", "row_id"]

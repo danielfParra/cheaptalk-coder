@@ -1,5 +1,6 @@
 """Paper-format result files with atomic writes and resume."""
 import os
+import re
 import time
 from pathlib import Path
 
@@ -24,10 +25,22 @@ def replace_with_retry(tmp: Path, path: Path, locked_message: str) -> None:
             _sleep(REPLACE_BACKOFF * (attempt + 1))
 
 
-def result_filename(temperature: float | None, batch: bool) -> str:
+def run_number(run_label: str | None) -> int | None:
+    """n of a run label `run-n`; None for any other label."""
+    m = re.fullmatch(r"run-(\d+)", run_label or "")
+    return int(m.group(1)) if m else None
+
+
+def run_token(run: int | None) -> str:
+    """`-r{n}` for the second and later runs, empty for run 1. No underscore: metrics_analysis reads the
+    temperature as `[^_]+` between `_temp` and `_mode`."""
+    return f"-r{run}" if run is not None and run >= 2 else ""
+
+
+def result_filename(temperature: float | None, batch: bool, run: int | None = None) -> str:
     t = "default" if temperature is None else str(temperature)
     prefix = "results_line_batch" if batch else "results_line"
-    return f"{prefix}_temp{t}_modeuser.csv"
+    return f"{prefix}_temp{t}{run_token(run)}_modeuser.csv"
 
 
 def make_row(labels: dict, row: Row, keep_cols: list[str]) -> dict:
