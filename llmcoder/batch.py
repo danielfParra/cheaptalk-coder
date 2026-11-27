@@ -12,10 +12,11 @@ import json
 import math
 import re
 import sys
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from llmcoder.catalog import request_payload
+from llmcoder.catalog import GenerationConfig, request_payload
 from llmcoder.parse import ParseError, parse_answer
 from llmcoder.prices import (BATCH_DISCOUNT, LONG_PROMPT, PRICES, cost_notes, price_for, stale_warning,
                              today, token_cost, usage_cost)
@@ -24,7 +25,7 @@ from llmcoder.providers import (Completion, FatalError, check_gemini_finish, cla
                                 gemini_completion, _need_text)
 from llmcoder.results import ResultFile, make_row, result_filename
 from llmcoder.run import (RunSpec, RunSummary, _load_usage, _save_usage, _structured_schema, _write_json,
-                          append_error, assembled_prompt, effective_temperatures, run_dir)
+                          append_error, assembled_prompt, effective_temperatures, is_run_locked, run_dir)
 
 GEMINI_INLINE_MAX_BYTES = 20 * 1024 * 1024  # inline requests must stay under 20 MB, else upload a file
 
@@ -94,28 +95,124 @@ def abandon_batch(directory: Path, batch_id: str) -> dict:
     return meta
 
 
-def estimate_batch_cost(spec: RunSpec, directory: Path | None = None) -> float:
-    """Conservative USD cost of submitting `spec` as batches: every row still without a result, for every
-    temperature, at BATCH_DISCOUNT x the standard price. Input tokens are counted at 1 per 2 characters
-    of prompt + message (no tokenizer, so it leans high) and output at the full `max_tokens` limit,
-    which is the most the provider bills (Gemini thinking counts inside max_output_tokens; our payload sets
-    no separate thinking budget; PRICES models no long-prompt tiers). A conservative estimate, not a bound. Same per-token formula as the cost reported at run and collect
-    time (`prices.token_cost`). Raises ValueError if no price is known."""
-    price = PRICES.get(spec.generation.model)
-    if price is None:
+@dataclass
+class BatchEstimate:
+    estimated_usd: float
+    max_usd: float
+    expected_output_tokens: int
+    output_source: str
+    max_tokens: int
+    rows: int
+    long_prompt_tier: bool = False
+    notes: list[str] = field(default_factory=list)
+
+
+def _is_finished_run(d: Path, spec_data: dict) -> bool:
+    if spec_data.get("batch"):
+        bdir = d / "batches"
+        if not bdir.is_dir():
+            return False
+        metas = [json.loads(p.read_text(encoding="utf-8")) for p in bdir.glob("*.json")]
+        return bool(metas) and any(m.get("status") == "collected" for m in metas) and not any(
+            m.get("status") in ("pending", "ended") for m in metas)
+    prog_path = d / "progress.json"
+    if not prog_path.exists() or is_run_locked(d):
+        return False
+    prog = json.loads(prog_path.read_text(encoding="utf-8"))
+    total = int(prog.get("total", 0) or 0)
+    return (not prog.get("capped") and total > 0
+            and int(prog.get("done", 0) or 0) + int(prog.get("failed", 0) or 0) >= total)
+
+
+def measured_output_tokens(project_dir: Path, generation: GenerationConfig) -> tuple[int, str] | None:
+    """Mean output tokens/row from the most recent finished matching run with >= 20 coded rows."""
+    runs_dir = Path(project_dir) / "runs"
+    if not runs_dir.is_dir():
+        return None
+    matches: list[tuple[str, float, Path, dict]] = []
+    for d in runs_dir.iterdir():
+        if not d.is_dir():
+            continue
+        sp, up = d / "spec.json", d / "usage.json"
+        if not sp.exists() or not up.exists():
+            continue
+        try:
+            spec_data = json.loads(sp.read_text(encoding="utf-8"))
+            usage = json.loads(up.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        gen = spec_data.get("generation") or {}
+        if (gen.get("model") != generation.model or gen.get("effort") != generation.effort
+                or gen.get("thinking") != generation.thinking):
+            continue
+        coded = int(usage.get("coded_rows", 0) or 0)
+        out_tok = int(usage.get("output_tokens", 0) or 0)
+        if coded < 20 or out_tok <= 0 or not _is_finished_run(d, spec_data):
+            continue
+        matches.append((str(usage.get("updated_utc") or ""), up.stat().st_mtime, d, usage))
+    if not matches:
+        return None
+    matches.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    _, _, best_dir, best_usage = matches[0]
+    coded = int(best_usage["coded_rows"])
+    mean_out = max(1, math.ceil(int(best_usage["output_tokens"]) / coded))
+    return mean_out, f"run {best_dir.name} ({coded} rows)"
+
+
+def estimate_batch(spec: RunSpec, directory: Path | None = None, *,
+                   expected_output_tokens: int | None = None, on=None) -> BatchEstimate:
+    """Uncached pre-submit batch cost estimate and worst-case maximum at `max_tokens`."""
+    if expected_output_tokens is not None and (type(expected_output_tokens) is not int or expected_output_tokens < 1):
+        raise ValueError("--expected-output-tokens must be a positive integer.")
+    est_date = on if on is not None else today()
+    if price_for(spec.generation.model, on=est_date, prices=PRICES) is None:
         raise ValueError(f"No price is known for model {spec.generation.model}.")
+    if expected_output_tokens is not None:
+        exp_out, source = expected_output_tokens, "--expected-output-tokens"
+    elif (measured := measured_output_tokens(spec.project_dir, spec.generation)) is not None:
+        exp_out, source = measured
+    else:
+        exp_out, source = spec.generation.max_tokens, "max_tokens"
+
     directory = Path(directory) if directory is not None else run_dir(spec)
     prompt_chars = len(assembled_prompt(spec))
-    total = 0.0
+    est_sum, max_sum, row_count = 0.0, 0.0, 0
+    long_prompt_tier = False
+    lp_spec = LONG_PROMPT.get(spec.generation.model)
     for temperature in effective_temperatures(spec):
         done = ResultFile(directory / result_filename(temperature, batch=True), spec.label_keys,
                           spec.dataset.keep_cols).done_ids()
         for row in spec.dataset.rows:
             if row.row_id in done:
                 continue
-            chars = prompt_chars + len(user_message(row.message, row.game))
-            total += token_cost(price, math.ceil(chars / 2), spec.generation.max_tokens)
-    return BATCH_DISCOUNT * total
+            est_in = math.ceil((prompt_chars + len(user_message(row.message, row.game))) / 2)
+            row_price = price_for(spec.generation.model, on=est_date, input_tokens=est_in, prices=PRICES)
+            if lp_spec and est_in > lp_spec[0]:
+                long_prompt_tier = True
+            est_sum += token_cost(row_price, est_in, exp_out)
+            max_sum += token_cost(row_price, est_in, spec.generation.max_tokens)
+            row_count += 1
+
+    notes: list[str] = []
+    if long_prompt_tier and lp_spec:
+        notes.append(f"long-prompt tier applied (> {lp_spec[0]:,} input tokens)")
+    notes.extend(cost_notes(spec.generation.model, batch=True))
+    return BatchEstimate(
+        estimated_usd=BATCH_DISCOUNT * est_sum,
+        max_usd=BATCH_DISCOUNT * max_sum,
+        expected_output_tokens=exp_out,
+        output_source=source,
+        max_tokens=spec.generation.max_tokens,
+        rows=row_count,
+        long_prompt_tier=long_prompt_tier,
+        notes=notes,
+    )
+
+
+def estimate_batch_cost(spec: RunSpec, directory: Path | None = None, *,
+                        expected_output_tokens: int | None = None, on=None) -> float:
+    """Expected USD cost of submitting `spec` as batches (uncached, at BATCH_DISCOUNT)."""
+    return estimate_batch(spec, directory, expected_output_tokens=expected_output_tokens, on=on).estimated_usd
 
 
 def _same_temperature(a, b) -> bool:

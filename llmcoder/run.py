@@ -339,6 +339,25 @@ def acquire_lock(directory: Path):
         os.close(fd)
 
 
+def is_run_locked(directory: Path) -> bool:
+    """True when another process currently holds an OS lock on `run.lock`."""
+    lock = Path(directory) / "run.lock"
+    if not lock.exists():
+        return False
+    try:
+        fd = os.open(lock, os.O_RDWR | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return True
+    try:
+        _lock_fd(fd)
+        _unlock_fd(fd)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
 def save_spec(spec: RunSpec, path: Path) -> None:
     ds = spec.dataset
     data = {

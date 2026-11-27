@@ -10,7 +10,7 @@ from pathlib import Path
 from llmcoder import check_models
 from llmcoder.agreement import agreement_table, write_agreement
 from llmcoder.batch import (BatchCollectError, BatchNotReadyError, BatchPendingError, abandon_batch,
-                            collect_batch, estimate_batch_cost, submit_batch)
+                            collect_batch, estimate_batch, submit_batch)
 from llmcoder.catalog import MODELS, GenerationConfig
 from llmcoder.dataset import csv_columns
 from llmcoder.export import ExportConflictError, paper_layout
@@ -120,6 +120,8 @@ def _pii_gate(project_dir: Path, cfg: dict, accept: bool) -> None:
 def cmd_run(args) -> int:
     if args.runs < 1:
         raise SystemExit("--runs must be at least 1.")
+    if args.expected_output_tokens is not None and args.expected_output_tokens < 1:
+        raise SystemExit("--expected-output-tokens must be at least 1.")
     if args.cap is not None:  # refuse before anything is written or sent
         if price_for(args.model, prices=PRICES) is None:
             raise SystemExit(f"--cap cannot be enforced: no price is known for model {args.model}.")
@@ -140,14 +142,29 @@ def cmd_run(args) -> int:
                      cost_cap_usd=args.cap, label_aliases=cfg.get("label_aliases"),
                      section_order=cfg.get("section_order", "code"))
              for n in range(1, args.runs + 1)]
-    if args.batch and args.cap is not None:  # pre-submit check: the whole batch must fit under the cap
-        estimates = [estimate_batch_cost(spec) for spec in specs]
-        total = sum(estimates)
-        if total > args.cap:
-            split = ", ".join(f"{s.run_label} ${e:.4f}" for s, e in zip(specs, estimates))
-            raise SystemExit(f"The batch estimate ${total:.4f} in total ({split}; 50% batch rate, every "
-                             f"unfinished row at every temperature, all runs) exceeds the cap ${args.cap}. "
-                             "Nothing was submitted. Raise --cap or code fewer rows.")
+    if args.batch:  # pre-submit estimate (always printed when priced) and cap gate
+        if price_for(args.model, prices=PRICES) is not None:
+            ests = [estimate_batch(spec, expected_output_tokens=args.expected_output_tokens) for spec in specs]
+            est_total = sum(e.estimated_usd for e in ests)
+            max_total = sum(e.max_usd for e in ests)
+            notes = list(dict.fromkeys(n for e in ests for n in e.notes))
+            extra = ("; " + "; ".join(notes)) if notes else ""
+            print(f"Estimated cost: ${est_total:.4f} (output ~{ests[0].expected_output_tokens} tokens/row from "
+                  f"{ests[0].output_source}; assumes no cache hits{extra})")
+            print(f"Maximum possible: ${max_total:.4f} (every row at max_tokens={generation.max_tokens})")
+            if args.cap is not None:
+                if est_total > args.cap:
+                    split = ", ".join(f"{s.run_label} ${e.estimated_usd:.4f}" for s, e in zip(specs, ests))
+                    raise SystemExit(f"The batch estimate ${est_total:.4f} in total ({split}; 50% batch rate, every "
+                                     f"unfinished row at every temperature, all runs) exceeds the cap ${args.cap}. "
+                                     "Nothing was submitted. Raise --cap or code fewer rows.")
+                if max_total > args.cap:
+                    warn = (f"WARNING: maximum possible batch cost is ${max_total:.4f} (exceeds cap ${args.cap}) "
+                            "and cannot be stopped once submitted.")
+                    if args.yes:
+                        print(warn)
+                    else:
+                        raise SystemExit(warn + " Pass --yes to submit anyway.")
     client = sdk_client(provider, key) if args.batch else None
     live = make_provider(provider, key) if args.foreground and not args.batch else None
     for spec in specs:
@@ -361,8 +378,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--batch", action="store_true")
     s.add_argument("--structured", action="store_true")
     s.add_argument("--cap", type=float, help="USD cap for this command. Online: each run stops sending when its "
-                   "estimated cost reaches it. With --batch: refuse to submit anything if the conservative "
-                   "estimate (50% rate) summed over all runs and temperatures exceeds it")
+                   "estimated cost reaches it. With --batch: refuse to submit anything if the estimate "
+                   "summed over all runs and temperatures exceeds it (and warn unless --yes when max exceeds it)")
+    s.add_argument("--expected-output-tokens", type=int, metavar="N",
+                   help="expected output tokens per row for batch cost estimation")
+    s.add_argument("--yes", action="store_true",
+                   help="confirm submitting a batch whose maximum possible cost exceeds --cap")
     s.add_argument("--foreground", action="store_true")
     s.add_argument("--accept-pii", action="store_true")
     s.set_defaults(func=cmd_run)
