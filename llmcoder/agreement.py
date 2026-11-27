@@ -24,6 +24,8 @@ def binarize(series: pd.Series) -> pd.Series:
 
 def _load(path: Path, label_keys: list[str]) -> pd.DataFrame:
     df = pd.read_csv(path)
+    if "row_id" not in df.columns:
+        raise ValueError(f"{path}: result CSV has no 'row_id' column")
     for k in label_keys:
         if k in df.columns:
             df[k] = pd.to_numeric(df[k], errors="coerce")  # "error" rows -> NaN
@@ -47,12 +49,16 @@ def _kappa_mean(mat: np.ndarray) -> float:
 def agreement_table(files: dict[str, Path], label_keys: list[str]) -> pd.DataFrame:
     """One row per label: n_items, krippendorff_alpha, percent_agreement, cohen_kappa_mean, note.
 
-    Rows are joined on row_id (union; missing ratings are NaN). `n_items` is the number of
-    row_ids with a rating from at least 2 raters for that label. `percent_agreement` is the share
-    of items rated by all raters on which all give the same binarized value.
+    Joins differ by metric. `krippendorff_alpha` and the no-variation note use only the
+    row_ids present in every file (intersection, as in llm_irr.py); with fewer than 2 common
+    ids alpha is NaN. `n_items`, `percent_agreement` and `cohen_kappa_mean` use the union of
+    row_ids with missing ratings as NaN. `n_items` is the number of row_ids rated by at least
+    2 raters; `percent_agreement` is the share of items rated by all raters on which all give
+    the same binarized value.
     """
     dfs = {name: _load(Path(p), label_keys) for name, p in files.items()}
     ids = sorted(set().union(*(d.index for d in dfs.values()))) if dfs else []
+    common = sorted(set.intersection(*(set(d.index) for d in dfs.values()))) if dfs else []
     rows = []
     for label in label_keys:
         mat = [binarize(d[label].reindex(ids)).to_numpy(dtype=float)
@@ -69,11 +75,14 @@ def agreement_table(files: dict[str, Path], label_keys: list[str]) -> pd.DataFra
             full = mat[:, complete]
             row["percent_agreement"] = float((full == full[0]).all(axis=0).mean())
         row["cohen_kappa_mean"] = _kappa_mean(mat)
-        if len(np.unique(mat[~np.isnan(mat)])) < 2:
+        cmat = mat[:, np.isin(ids, common)]
+        if cmat.shape[1] < 2:
+            row["note"] = "n/a (fewer than 2 common items)"
+        elif len(np.unique(cmat[~np.isnan(cmat)])) < 2:
             row["note"] = NO_VARIATION
         else:
             row["krippendorff_alpha"] = round(float(
-                krippendorff.alpha(mat, level_of_measurement="nominal")), 4)
+                krippendorff.alpha(cmat, level_of_measurement="nominal")), 4)
         rows.append(row)
     return pd.DataFrame(rows)
 
