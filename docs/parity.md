@@ -11,14 +11,14 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
 - Per-row user message, including the optional `Game {game}` preamble.
 - `row_id` = index after `dropna(subset=[message]).reset_index(drop=True)`; result files are written in
   `row_id` order.
-- Result file names (`results_line_temp{T}_modeuser.csv`) and column order (label keys, `original_message`,
+- Result file names (`results_line_temp{T}_modeuser.csv`; `-r{n}` for repeated runs, see below) and column order (label keys, `original_message`,
   `row_id`), and the paper folder layout `Results/{gpt,claude,gemini}/{project}/{strategy}/`.
 - Gemini request: `contents = prompt + "\n\n" + user_message`, no system instruction (Code/ lines 511-515).
 - Answer parsing: first `{` to last `}`, `literal_eval`, key normalization, missing keys filled with 0.
-- `llm_irr.load_temp_files` (copied verbatim into the test references) reads the files that
-  `llmcoder export` writes in an end-to-end run, with one entry per temperature. `metrics_analysis.paper_evaluation`
-  is checked against a results file built in the test with the engine's columns (label keys, `original_message`,
-  `row_id`); it is not fed an exported file.
+- `llm_irr.load_temp_files` (copied into the test references) reads the files that `llmcoder export` writes in
+  an end-to-end run, with one entry per temperature. `metrics_analysis.paper_evaluation` is fed the file that
+  `export --paper` writes after a fake paper-1 run (`test_paper1_export_feeds_paper_evaluation`), with every
+  output path inside a temp folder.
 - End to end for paper 1 (`test_end_to_end_paper1_matches_code`): prompt, per-row user messages (with the
   `Game {game}` preamble), exported columns (the 16 keys, `original_message`, `row_id`) and the normalization of
   an aliased key (`discuss_coordinte`) equal what Code/ produces.
@@ -68,10 +68,34 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
   when it has one (Code/ line 703 always sends it) and says so.
 - A NaN `game` gives no preamble (Code/ would send "Game nan"); the paper data has none.
 - Claude batch requests use a 1 h cache TTL (a batch can outlast the 5 min default).
-- `llm_irr` finds temperatures with `temp([\d.]+)`, so `results_line_tempdefault_modeuser.csv` (models without
-  temperature) is skipped by it.
-- The cost cap is online only: `--cap` is refused with `--batch` (batch is billed at 50% of the standard rate) and
-  for a model with no known price.
+- Re-runs for the paper use `llmcoder export --paper`: the keep columns are left out, so each file has exactly
+  the label keys, `original_message` and `row_id` (plus `error` on rows that still fail), as Code/ writes them.
+  Without `--paper` the keep columns stay (the merge step needs them).
+- Repeated runs (`--runs N`) are exported with a run token inside the temperature token:
+  `results_line_temp{t}-r{n}_modeuser.csv` (and the `_batch_` form) for run 2 and later; run 1 keeps the plain
+  name. The token has no underscore, so `metrics_analysis` (`temp(?P<temp>[^_]+)_mode`) still reads every file.
+- Export never silently replaces a file. `.llmcoder_export.json` in the destination folder records which run
+  each exported file came from; a file that exists and is not recorded for the same run is refused, naming the
+  file and offering `--overwrite`. Re-exporting the same run is allowed.
+- Models without temperature export as `tempdefault`. `llm_irr` reads the token after `temp` up to `_mode`
+  (`0`, `0.5`, `default`, `default-r2`, ...). With at least two numeric temperatures (files without a run suffix)
+  the raters are those temperatures, as before. Otherwise the raters are the repeated runs of the single base
+  (`tempdefault`, `tempdefault-r2`, ...; use `--runs N`), and the summary's "Temperatures (raters)" line lists the
+  run tokens. A single `tempdefault` file gives no alpha. `llm_inter_irr` takes `temp0` as the representative
+  file and falls back to `tempdefault`; a run-suffixed file is never the representative. The edits are in
+  `IRR_analysis/llm_irr.py` and `llm_inter_irr.py`; `tests/test_irr.py` shows that numeric-only data gives
+  identical outputs to the previous versions (kept in `tests/parity/legacy/`).
+- Cost cap: online runs stop at `--cap`. Batch runs also take `--cap`, as a pre-submit check: the estimate for
+  every row still to be sent, at every temperature, at 50% of the standard rate, must not exceed the cap, or
+  nothing is submitted. The estimate is an upper bound (1 input token per 3 characters, every row billed
+  at the full output-token limit), so it leans high. A model with no known price is refused with `--cap`.
+- `llmcoder collect` goes on past a batch that fails (`BatchCollectError`, not ready), prints one `FAILED` line
+  per failure (run id, batch id, reason) and exits non-zero. A stuck batch is dropped with
+  `llmcoder collect PROJECT --abandon BATCH_ID --yes`: the batch file is kept, marked `abandoned` (shown by
+  `status`), no provider call is made, `collect` skips it and its rows may be submitted again. If the provider
+  still finishes that batch, it will be billed, and its results will not be collected.
+- `str(ParseError)` carries the reason and the answer length, not the model's answer. The snippet stays in
+  `errors.jsonl` and in exported `error` rows.
 
 ## Notes on the analysis scripts
 

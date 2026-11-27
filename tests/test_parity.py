@@ -77,6 +77,31 @@ def test_end_to_end_trust_promises(tmp_path, monkeypatch):
     assert all(list(t.index) == list(range(len(df))) for t in temps.values())
 
 
+def _import_metrics_analysis(monkeypatch, tmp_path):
+    """Import Code/metrics_analysis with every output path inside tmp_path (its module-level main() would
+    otherwise rewrite the tables and PNGs under ANALYSIS/Results). Returns (module, output root)."""
+    code_dir = Path(ANALYSIS) / "Code"
+    monkeypatch.setenv("MPLBACKEND", "Agg")
+    monkeypatch.chdir(code_dir)
+    monkeypatch.syspath_prepend(str(code_dir))
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    for name in ("metrics_analysis", "utils"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    # metrics_analysis ends with a module-level `main()` that evaluates every file under
+    # utils.RESULTS_PATH and writes tables/PNGs there. Point the paths at an empty temp tree BEFORE
+    # the import (it does `from utils import *`), so that call finds nothing and writes nothing.
+    out_root = tmp_path / "metrics_out"
+    import dotenv  # utils calls load_dotenv() at import: keep the paper's API keys out of os.environ
+    monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
+    utils = importlib.import_module("utils")
+    monkeypatch.setattr(utils, "RESULTS_PATH", str(out_root))
+    monkeypatch.setattr(utils, "DATA_PATH", str(tmp_path / "no_data"))
+    ma = importlib.import_module("metrics_analysis")
+    assert ma.RESULTS_PATH == str(out_root) and ma.DATA_PATH == str(tmp_path / "no_data")
+    assert not out_root.exists()  # import-time main() was a no-op
+    return ma, out_root
+
+
 PAPER1 = "managerial_leadership_Jordi_Cooper"
 
 
@@ -84,7 +109,8 @@ def test_end_to_end_paper1_matches_code(tmp_path, monkeypatch, capsys):
     analysis = Path(ANALYSIS)
     data = analysis / "Data" / PAPER1
     prompts = analysis / "prompts" / (PAPER1 + "_v2")
-    guarded = [analysis / "Data", analysis / "prompts", analysis / "Code"]
+    guarded = [analysis / "Data", analysis / "prompts", analysis / "Code", analysis / "Results",
+               analysis / "IRR_analysis"]
     before = _newest_mtime(*guarded)
 
     # First rows of the paper's classify.csv (a copy outside the project: init refuses CSVs inside it).
@@ -113,7 +139,7 @@ def test_end_to_end_paper1_matches_code(tmp_path, monkeypatch, capsys):
     (run,) = [p.name for p in (project / "runs").iterdir()]
     results = tmp_path / "Results"
     assert cli.main(["export", str(project), "--run", run, "--paper-layout", str(results),
-                     "--project-name", PAPER1]) == 0
+                     "--project-name", PAPER1, "--paper"]) == 0
     exported = results / "claude" / PAPER1 / "fewshot" / "results_line_temp0_modeuser.csv"
     out = pd.read_csv(exported)
     assert list(out.columns) == [*ref.EXPECTED_LABEL_KEYS, "original_message", "row_id"]
@@ -129,6 +155,49 @@ def test_end_to_end_paper1_matches_code(tmp_path, monkeypatch, capsys):
     assert any("The actual game being played this period is: Game " in u for u in expected_users)
     assert sorted(c["messages"][0]["content"] for c in fake.calls) == expected_users
     assert {c["temperature"] for c in fake.calls} == {0}
+
+    assert _newest_mtime(*guarded) == before  # nothing under ANALYSIS was written
+
+
+@pytest.mark.filterwarnings("ignore::sklearn.exceptions.UndefinedMetricWarning")
+@pytest.mark.filterwarnings("ignore::UserWarning")
+def test_paper1_export_feeds_paper_evaluation(tmp_path, monkeypatch):
+    """fake run -> `export --paper` -> Code/metrics_analysis.paper_evaluation, every output inside tmp_path."""
+    analysis = Path(ANALYSIS)
+    data = analysis / "Data" / PAPER1
+    prompts = analysis / "prompts" / (PAPER1 + "_v2")
+    guarded = [analysis / "Results", analysis / "IRR_analysis", analysis / "Data", analysis / "Code"]
+    before = _newest_mtime(*guarded)
+
+    src = tmp_path / "source" / "classify.csv"
+    src.parent.mkdir()
+    pd.read_csv(data / "classify.csv").head(25).to_csv(src, index=False, encoding="utf-8")
+    n = len(pd.read_csv(src).dropna(subset=["message"]))
+    project = tmp_path / "proj"
+    assert cli.main(["init", str(project), "--csv", str(src), "--message-col", "message", "--prompts",
+                     str(prompts), "--labels-from-paper", PAPER1, "--keep-col", "session"]) == 0
+    assert cli.main(["pii", str(project)]) == 0
+    set_key("claude", "not-a-real-key")
+    # Alternating 0/1 answers: every label has both values, which the paper's alpha code needs.
+    answers = [ok(str({k: i % 2 for k in ref.EXPECTED_LABEL_KEYS})) for i in range(n)]
+    monkeypatch.setattr(cli, "make_provider", lambda provider, key: FakeProvider(answers))
+    assert cli.main(["run", str(project), "--model", "claude-sonnet-4-6", "--strategy", "few-shot",
+                     "--temp", "0", "--foreground", "--accept-pii"]) == 0
+    (run,) = [p.name for p in (project / "runs").iterdir()]
+    results = tmp_path / "Results"
+    assert cli.main(["export", str(project), "--run", run, "--paper-layout", str(results),
+                     "--project-name", PAPER1, "--paper"]) == 0
+    exported = results / "claude" / PAPER1 / "fewshot" / "results_line_temp0_modeuser.csv"
+    assert list(pd.read_csv(exported).columns) == [*ref.EXPECTED_LABEL_KEYS, "original_message", "row_id"]
+
+    ma, out_root = _import_metrics_analysis(monkeypatch, tmp_path)
+    table_dir = out_root / "claude" / ma.PAPERS[1]["path"] / "fewshot"
+    table_dir.mkdir(parents=True)
+    ma.paper_evaluation(1, str(data / "real_answers.csv"), str(exported), "fewshot", 0, "user", "claude")
+    table = pd.read_csv(table_dir / "results_paper_1_temp0_modeuser_typefewshot.csv")
+    assert list(table["tag"]) == ma.PAPERS[1]["labels"]
+    assert table["accuracy"].between(0, 1).all()
+    assert (table_dir / "results_paper_1_temp0_modeuser_typefewshot.png").exists()
     assert _newest_mtime(*guarded) == before  # nothing under ANALYSIS was written
 
 
@@ -181,23 +250,7 @@ def test_metrics_analysis_reads_export(tmp_path, monkeypatch):
     guarded = [analysis / "Results", analysis / "IRR_analysis", analysis / "Data", analysis / "Code"]
     before = _newest_mtime(*guarded)
 
-    monkeypatch.setenv("MPLBACKEND", "Agg")
-    monkeypatch.chdir(code_dir)
-    monkeypatch.syspath_prepend(str(code_dir))
-    monkeypatch.setattr(sys, "dont_write_bytecode", True)
-    for name in ("metrics_analysis", "utils"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
-    # metrics_analysis ends with a module-level `main()` that evaluates every file under
-    # utils.RESULTS_PATH and writes tables/PNGs there. Point the paths at an empty temp tree BEFORE
-    # the import (it does `from utils import *`), so that call finds nothing and writes nothing.
-    out_root = tmp_path / "metrics_out"
-    import dotenv  # utils calls load_dotenv() at import: keep the paper's API keys out of os.environ
-    monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
-    utils = importlib.import_module("utils")
-    monkeypatch.setattr(utils, "RESULTS_PATH", str(out_root))
-    monkeypatch.setattr(utils, "DATA_PATH", str(tmp_path / "no_data"))
-    ma = importlib.import_module("metrics_analysis")
-    assert ma.RESULTS_PATH == str(out_root) and not out_root.exists()  # import-time main() was a no-op
+    ma, out_root = _import_metrics_analysis(monkeypatch, tmp_path)
     (out_root / "gpt" / ma.PAPERS[3]["path"] / "fewshot").mkdir(parents=True)
 
     # exported file: one row per message of real_answers.csv, with the engine's columns
