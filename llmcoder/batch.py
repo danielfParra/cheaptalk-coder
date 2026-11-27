@@ -17,18 +17,16 @@ from pathlib import Path
 
 from llmcoder.catalog import request_payload
 from llmcoder.parse import ParseError, parse_answer
-from llmcoder.prices import PRICES, token_cost
+from llmcoder.prices import (BATCH_DISCOUNT, LONG_PROMPT, PRICES, cost_notes, price_for, stale_warning,
+                             today, token_cost, usage_cost)
 from llmcoder.prompt import user_message
 from llmcoder.providers import (Completion, FatalError, check_gemini_finish, claude_completion,
                                 gemini_completion, _need_text)
 from llmcoder.results import ResultFile, make_row, result_filename
-from llmcoder.run import (RunSpec, RunSummary, _structured_schema, _write_json, append_error, assembled_prompt,
-                          effective_temperatures, run_dir)
+from llmcoder.run import (RunSpec, RunSummary, _load_usage, _save_usage, _structured_schema, _write_json,
+                          append_error, assembled_prompt, effective_temperatures, run_dir)
 
 GEMINI_INLINE_MAX_BYTES = 20 * 1024 * 1024  # inline requests must stay under 20 MB, else upload a file
-# Batch APIs of all three providers bill at half the standard price (24 h turnaround), so cost
-# estimates for batch results are 0.5 x the standard prices in `PRICES`.
-BATCH_DISCOUNT = 0.5
 
 _PENDING_GEMINI = {"JOB_STATE_UNSPECIFIED", "JOB_STATE_QUEUED", "JOB_STATE_PENDING", "JOB_STATE_RUNNING",
                    "JOB_STATE_CANCELLING", "JOB_STATE_PAUSED", "JOB_STATE_UPDATING"}
@@ -380,7 +378,8 @@ def collect_batch(spec: RunSpec, batch_id: str, client, directory: Path | None =
     by_id = {r.row_id: r for r in spec.dataset.rows}
     result = ResultFile(directory / result_filename(temperature, batch=True), spec.label_keys, keep)
     already = result.done_ids()
-    price = PRICES.get(spec.generation.model)
+    submit_on = meta.get("submitted_utc") or today()
+    prior_usage = _load_usage(directory)
     summary = RunSummary()
     new_rows: list[dict] = []
     seen: set[int] = set()
@@ -410,9 +409,13 @@ def collect_batch(spec: RunSpec, batch_id: str, client, directory: Path | None =
                 continue
             summary.input_tokens += comp.input_tokens
             summary.cached_tokens += comp.cached_tokens
+            summary.cache_write_tokens += comp.cache_write_tokens
             summary.output_tokens += comp.output_tokens
-            if price is not None:  # cached tokens at the input rate (as online), times the batch discount
-                summary.est_cost_usd += BATCH_DISCOUNT * token_cost(price, comp.input_tokens, comp.output_tokens)
+            cost = usage_cost(spec.generation.model, comp.input_tokens, comp.cached_tokens,
+                              comp.cache_write_tokens, comp.output_tokens, batch=True,
+                              on=submit_on, prices=PRICES)
+            if cost is not None:
+                summary.est_cost_usd += cost
             try:
                 labels = parse_answer(comp.text, spec.label_keys, spec.label_aliases)
             except ParseError as e:
@@ -431,6 +434,7 @@ def collect_batch(spec: RunSpec, batch_id: str, client, directory: Path | None =
     _write_json(directory / "progress.json", {
         "temperature": temperature, "done": len(already) + summary.done, "total": total,
         "failed": len(summary.failed), "est_cost_usd": summary.est_cost_usd})
+    _save_usage(directory, prior_usage, summary)
     meta["status"] = "collected"
     _save_meta(directory, meta)
     return summary

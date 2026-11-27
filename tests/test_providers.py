@@ -88,7 +88,7 @@ def test_usage_mapping_claude():
              stop_reason="end_turn", model="claude-x",
              usage=NS(input_tokens=10, cache_read_input_tokens=30, cache_creation_input_tokens=5, output_tokens=7))
     c = ClaudeProvider(NS(messages=NS(stream=lambda **p: _Stream(msg)))).complete({})
-    assert c == Completion("a\nb", 45, 30, 7, "end_turn", "claude-x")
+    assert c == Completion("a\nb", 45, 30, 7, "end_turn", "claude-x", 5)
 
 
 def test_usage_mapping_claude_none_fields():

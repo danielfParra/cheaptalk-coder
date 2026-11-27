@@ -29,6 +29,7 @@ class Completion:
     output_tokens: int
     finish: str
     model_reported: str
+    cache_write_tokens: int = 0
 
 
 class Provider(Protocol):
@@ -100,7 +101,7 @@ def claude_completion(r) -> Completion:
     cached, written = u.cache_read_input_tokens or 0, u.cache_creation_input_tokens or 0
     total = (u.input_tokens or 0) + cached + written
     text = "\n".join(b.text for b in (r.content or []) if getattr(b, "type", None) == "text")
-    return Completion(_need_text(text), total, cached, u.output_tokens or 0, r.stop_reason or "", r.model or "")
+    return Completion(_need_text(text), total, cached, u.output_tokens or 0, r.stop_reason or "", r.model or "", written)
 
 
 class ClaudeProvider:

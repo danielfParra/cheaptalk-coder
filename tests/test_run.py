@@ -108,7 +108,7 @@ def test_429_storm_no_loss(tmp_path):
     assert s.done == 40 and not s.failed
     assert prov.successes == 40
     assert (s.input_tokens, s.cached_tokens, s.output_tokens) == (400, 160, 200)
-    assert s.est_cost_usd == pytest.approx(40 * (10 * 2.0 + 5 * 10.0) / 1e6)
+    assert s.est_cost_usd == pytest.approx(40 * (6 * 2.0 + 4 * 2.0 * 0.05 + 5 * 10.0) / 1e6)
     assert len(sleeps) == 40  # 20 odd rows x 2 retries
     assert not (run_dir(big) / "errors.jsonl").exists()
 

@@ -16,7 +16,7 @@ from llmcoder.dataset import csv_columns
 from llmcoder.export import ExportConflictError, paper_layout
 from llmcoder.keys import KeyMissingError, get_key, set_key
 from llmcoder.parse import PAPER_ALIASES, PAPER_LABEL_KEYS
-from llmcoder.prices import PRICES
+from llmcoder.prices import PRICES, cost_notes, price_for, stale_warning
 from llmcoder.project import (init_project, load_project, load_project_dataset, load_project_sections,
                               save_project, scan_project)
 from llmcoder.prompt import STRATEGY_FOLDERS
@@ -121,8 +121,10 @@ def cmd_run(args) -> int:
     if args.runs < 1:
         raise SystemExit("--runs must be at least 1.")
     if args.cap is not None:  # refuse before anything is written or sent
-        if PRICES.get(args.model) is None:
+        if price_for(args.model, prices=PRICES) is None:
             raise SystemExit(f"--cap cannot be enforced: no price is known for model {args.model}.")
+    if stale := stale_warning():
+        print(stale, file=sys.stderr)
     project_dir = Path(args.project_dir).resolve()
     cfg = load_project(project_dir)
     _pii_gate(project_dir, cfg, args.accept_pii)
@@ -165,8 +167,10 @@ def cmd_run(args) -> int:
             with acquire_lock(directory):
                 write_manifest(spec, directory)
                 s = run_online(spec, live, directory=directory)
+            notes = cost_notes(spec.generation.model, batch=False)
+            suffix = f" ({'; '.join(notes)})" if notes else ""
             print(f"{rid} {spec.run_label}: done {s.done}, failed {len(s.failed)}, "
-                  f"est. cost ${s.est_cost_usd:.4f}")
+                  f"est. cost ${s.est_cost_usd:.4f}{suffix}")
             if s.capped:
                 print(f"{rid} {spec.run_label}: stopped at the cost cap (${spec.cost_cap_usd}); rows left "
                       "uncoded. Run again with a higher --cap to resume.")
@@ -252,8 +256,10 @@ def cmd_collect(args) -> int:
                 text = redact(f"{type(e).__name__}: {e}", key)[:300]  # redact first: a cut key would no longer match
                 failures.append(f"FAILED {d.name} batch {m['batch_id']}: {text}")
                 continue
+            notes = cost_notes(spec.generation.model, batch=True)
+            suffix = f" ({'; '.join(notes)})" if notes else ""
             print(f"{d.name}: collected {m['batch_id']}: done {s.done}, failed {len(s.failed)}, "
-                  f"est. cost ${s.est_cost_usd:.4f}")
+                  f"est. cost ${s.est_cost_usd:.4f}{suffix}")
     for line in failures:
         print(line, file=sys.stderr)
     if len(failures) > not_ready:

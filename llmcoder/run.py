@@ -24,7 +24,7 @@ from typing import Callable
 from llmcoder.catalog import GenerationConfig, request_payload, run_fingerprint
 from llmcoder.dataset import Dataset, load_dataset
 from llmcoder.parse import ParseError, parse_answer
-from llmcoder.prices import PRICES, token_cost
+from llmcoder.prices import PRICES, price_for, stale_warning, today, usage_cost
 from llmcoder.prompt import CODE_ORDER, MANUSCRIPT_ORDER, PromptSections, assemble_prompt, user_message
 from llmcoder.providers import FatalError, Provider, with_retry
 from llmcoder.results import ResultFile, make_row, replace_with_retry, result_filename
@@ -61,6 +61,7 @@ class RunSummary:
     failed: dict[tuple, str] = field(default_factory=dict)  # (temperature, row_id) -> message
     input_tokens: int = 0
     cached_tokens: int = 0
+    cache_write_tokens: int = 0
     output_tokens: int = 0
     est_cost_usd: float = 0.0
     capped: bool = False  # the run stopped early because the cost cap was reached
@@ -141,6 +142,31 @@ def _write_json(path: Path, data: dict) -> None:
     replace_with_retry(tmp, path, f"The file {path} is locked. Close it in other programs and try again.")
 
 
+def _load_usage(directory: Path) -> dict:
+    p = Path(directory) / "usage.json"
+    if not p.exists():
+        return {"coded_rows": 0, "input_tokens": 0, "cached_tokens": 0, "cache_write_tokens": 0,
+                "output_tokens": 0, "est_cost_usd": 0.0}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except ValueError:
+        return {"coded_rows": 0, "input_tokens": 0, "cached_tokens": 0, "cache_write_tokens": 0,
+                "output_tokens": 0, "est_cost_usd": 0.0}
+
+
+def _save_usage(directory: Path, prior: dict, summary: RunSummary) -> None:
+    data = {
+        "coded_rows": int(prior.get("coded_rows", 0)) + summary.done,
+        "input_tokens": int(prior.get("input_tokens", 0)) + summary.input_tokens,
+        "cached_tokens": int(prior.get("cached_tokens", 0)) + summary.cached_tokens,
+        "cache_write_tokens": int(prior.get("cache_write_tokens", 0)) + summary.cache_write_tokens,
+        "output_tokens": int(prior.get("output_tokens", 0)) + summary.output_tokens,
+        "est_cost_usd": float(prior.get("est_cost_usd", 0.0)) + summary.est_cost_usd,
+        "updated_utc": datetime.now(timezone.utc).isoformat(),
+    }
+    _write_json(Path(directory) / "usage.json", data)
+
+
 def append_error(directory: Path, row_id: int | None, temperature, message: str, batch: bool = False) -> None:
     with open(Path(directory) / "errors.jsonl", "a", encoding="utf-8") as f:
         f.write(json.dumps({"row_id": row_id, "temperature": temperature, "batch": batch, "error": message},
@@ -149,7 +175,7 @@ def append_error(directory: Path, row_id: int | None, temperature, message: str,
 
 def run_online(spec: RunSpec, provider: Provider, *, directory: Path | None = None,
                progress: Callable[[dict], None] | None = None,
-               sleep=time.sleep, rand=random.uniform) -> RunSummary:
+               sleep=time.sleep, rand=random.uniform, on=None) -> RunSummary:
     """Code the missing rows for each temperature. All bookkeeping and file writes happen in this
     (the calling) thread; pool threads only call the provider. `directory` is the run folder (the one
     that holds spec.json); it defaults to `run_dir(spec)`."""
@@ -159,8 +185,12 @@ def run_online(spec: RunSpec, provider: Provider, *, directory: Path | None = No
     schema = _structured_schema(spec)
     keep = spec.dataset.keep_cols
     summary = RunSummary()
+    prior_usage = _load_usage(directory)
+    run_date = on if on is not None else today()
     warnings: list[str] = []
-    price = PRICES.get(spec.generation.model)
+    if stale := stale_warning(run_date):
+        warnings.append(stale)
+    price = price_for(spec.generation.model, on=run_date, prices=PRICES)
     if price is None:
         warnings.append(f"No price known for model {spec.generation.model}; cost estimate is 0.")
     cap = spec.cost_cap_usd
@@ -183,6 +213,7 @@ def run_online(spec: RunSpec, provider: Provider, *, directory: Path | None = No
             if warnings:
                 data["warnings"] = warnings
             _write_json(directory / "progress.json", data)
+            _save_usage(directory, prior_usage, summary)
             if progress:
                 progress(data)
 
@@ -228,9 +259,13 @@ def run_online(spec: RunSpec, provider: Provider, *, directory: Path | None = No
                             continue
                         summary.input_tokens += comp.input_tokens
                         summary.cached_tokens += comp.cached_tokens
+                        summary.cache_write_tokens += comp.cache_write_tokens
                         summary.output_tokens += comp.output_tokens
-                        if price is not None:  # cached tokens priced at the input rate (conservative)
-                            summary.est_cost_usd += token_cost(price, comp.input_tokens, comp.output_tokens)
+                        cost = usage_cost(spec.generation.model, comp.input_tokens, comp.cached_tokens,
+                                          comp.cache_write_tokens, comp.output_tokens, batch=False,
+                                          on=run_date, prices=PRICES)
+                        if cost is not None:
+                            summary.est_cost_usd += cost
                         try:
                             labels = parse_answer(comp.text, spec.label_keys, spec.label_aliases)
                         except ParseError as e:
