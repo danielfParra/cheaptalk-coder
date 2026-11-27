@@ -80,4 +80,52 @@ def test_duplicate_row_ids_keep_last(tmp_path):
     rf.append([_row(0, a=0), _row(1)])
     rf.append([_row(0, a=1), _row(0, a=2)])
     got = {r["row_id"]: r for r in rf.rows()}
-    assert len(got) == 2 and got[0]["a"] == 2
+    assert len(got) == 2 and got[0]["a"] == "2"
+
+
+def test_resume_preserves_text_cells(tmp_path):
+    rf = _rf(tmp_path, keep=("pid",))
+    rf.append([
+        {"a": 0, "b": 1, "original_message": "007", "row_id": 0, "pid": "001"},
+        {"a": 1, "b": 0, "original_message": "1e3", "row_id": 1, "pid": "001"},
+    ])
+    first = rf.path.read_text(encoding="utf-8").splitlines()
+    rf.append([{"a": 0, "b": 0, "original_message": "x", "row_id": 2, "pid": "002"}])
+    assert rf.path.read_text(encoding="utf-8").splitlines()[:3] == first
+    got = rf.rows()
+    assert got[0]["original_message"] == "007" and got[1]["original_message"] == "1e3"
+    assert got[0]["pid"] == "001"
+
+
+def test_replace_retries_then_succeeds(tmp_path, monkeypatch):
+    rf = _rf(tmp_path)
+    rf.append([_row(0)])
+    real = os.replace
+    calls = []
+
+    def flaky(a, b):
+        calls.append(1)
+        if len(calls) <= 2:
+            raise PermissionError("locked")
+        return real(a, b)
+
+    monkeypatch.setattr(results.os, "replace", flaky)
+    monkeypatch.setattr(results, "_sleep", lambda s: None)
+    rf.append([_row(1)])
+    assert len(calls) == 3 and rf.done_ids() == {0, 1}
+
+
+def test_replace_gives_up_with_clear_message(tmp_path, monkeypatch):
+    rf = _rf(tmp_path)
+    rf.append([_row(0)])
+    before = rf.path.read_bytes()
+
+    def locked(a, b):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(results.os, "replace", locked)
+    monkeypatch.setattr(results, "_sleep", lambda s: None)
+    with pytest.raises(PermissionError, match="locked.*resume"):
+        rf.append([_row(1)])
+    monkeypatch.undo()
+    assert rf.path.read_bytes() == before

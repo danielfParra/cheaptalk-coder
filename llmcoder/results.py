@@ -1,10 +1,15 @@
 """Paper-format result files with atomic writes and resume."""
 import os
+import time
 from pathlib import Path
 
 import pandas as pd
 
 from llmcoder.dataset import Row
+
+REPLACE_TRIES = 5
+REPLACE_BACKOFF = 0.2  # 0.2+0.4+0.6+0.8 = 2 s total
+_sleep = time.sleep
 
 
 def result_filename(temperature: float | None, batch: bool) -> str:
@@ -34,8 +39,11 @@ class ResultFile:
     def rows(self) -> list[dict]:
         if not self.path.exists():
             return []
-        df = pd.read_csv(self.path, encoding="utf-8", keep_default_na=False)
-        return df.to_dict("records")
+        df = pd.read_csv(self.path, encoding="utf-8", dtype=str, keep_default_na=False)
+        out = df.to_dict("records")
+        for r in out:
+            r["row_id"] = int(r["row_id"])
+        return out
 
     def done_ids(self) -> set[int]:
         return {int(r["row_id"]) for r in self.rows()}
@@ -47,4 +55,14 @@ class ResultFile:
         tmp = self.path.with_suffix(".csv.tmp")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(tmp, index=False, encoding="utf-8")
-        os.replace(tmp, self.path)
+        for attempt in range(REPLACE_TRIES):
+            try:
+                os.replace(tmp, self.path)
+                return
+            except PermissionError as e:
+                if attempt == REPLACE_TRIES - 1:
+                    raise PermissionError(
+                        f"The results file {self.path} is locked. Close it in Excel or "
+                        "other programs and re-run; resume will pick up from here."
+                    ) from e
+                _sleep(REPLACE_BACKOFF * (attempt + 1))
