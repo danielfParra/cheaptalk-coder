@@ -1,0 +1,87 @@
+"""Inter-rater agreement across result CSVs (raters = temperatures, runs or models).
+
+Alpha construction mirrors ANALYSIS/IRR_analysis/llm_irr.py (binarize at > 0.5,
+(n_raters, n_items) matrix with NaN for missing, nominal Krippendorff alpha).
+"""
+from __future__ import annotations
+
+import itertools
+import warnings
+from pathlib import Path
+
+import krippendorff
+import numpy as np
+import pandas as pd
+from sklearn.metrics import cohen_kappa_score
+
+NO_VARIATION = "n/a (no variation)"
+
+
+def binarize(series: pd.Series) -> pd.Series:
+    """Binarize: > 0.5 -> 1, else 0. NaN stays NaN."""
+    return series.map(lambda v: np.nan if pd.isna(v) else (1.0 if v > 0.5 else 0.0))
+
+
+def _load(path: Path, label_keys: list[str]) -> pd.DataFrame:
+    df = pd.read_csv(path)
+    for k in label_keys:
+        if k in df.columns:
+            df[k] = pd.to_numeric(df[k], errors="coerce")  # "error" rows -> NaN
+    return df.drop_duplicates(subset="row_id", keep="first").set_index("row_id")
+
+
+def _kappa_mean(mat: np.ndarray) -> float:
+    kappas = []
+    for i, j in itertools.combinations(range(len(mat)), 2):
+        ok = ~np.isnan(mat[i]) & ~np.isnan(mat[j])
+        if not ok.any():
+            continue
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            k = cohen_kappa_score(mat[i][ok], mat[j][ok])
+        if not np.isnan(k):
+            kappas.append(k)
+    return float(np.mean(kappas)) if kappas else np.nan
+
+
+def agreement_table(files: dict[str, Path], label_keys: list[str]) -> pd.DataFrame:
+    """One row per label: n_items, krippendorff_alpha, percent_agreement, cohen_kappa_mean, note.
+
+    Rows are joined on row_id (union; missing ratings are NaN). `n_items` is the number of
+    row_ids with a rating from at least 2 raters for that label. `percent_agreement` is the share
+    of items rated by all raters on which all give the same binarized value.
+    """
+    dfs = {name: _load(Path(p), label_keys) for name, p in files.items()}
+    ids = sorted(set().union(*(d.index for d in dfs.values()))) if dfs else []
+    rows = []
+    for label in label_keys:
+        mat = [binarize(d[label].reindex(ids)).to_numpy(dtype=float)
+               for d in dfs.values() if label in d.columns]
+        row = {"label": label, "n_items": 0, "krippendorff_alpha": np.nan,
+               "percent_agreement": np.nan, "cohen_kappa_mean": np.nan, "note": ""}
+        if len(mat) < 2 or not ids:
+            rows.append(row)
+            continue
+        mat = np.array(mat, dtype=float)
+        row["n_items"] = int(((~np.isnan(mat)).sum(axis=0) >= 2).sum())
+        complete = ~np.isnan(mat).any(axis=0)
+        if complete.any():
+            full = mat[:, complete]
+            row["percent_agreement"] = float((full == full[0]).all(axis=0).mean())
+        row["cohen_kappa_mean"] = _kappa_mean(mat)
+        if len(np.unique(mat[~np.isnan(mat)])) < 2:
+            row["note"] = NO_VARIATION
+        else:
+            row["krippendorff_alpha"] = round(float(
+                krippendorff.alpha(mat, level_of_measurement="nominal")), 4)
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def write_agreement(df: pd.DataFrame, out_dir: Path) -> Path:
+    """Write df to out_dir/agreement.csv (creating out_dir) and return the path."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "agreement.csv"
+    df.to_csv(path, index=False)
+    return path
