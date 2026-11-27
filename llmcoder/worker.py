@@ -1,20 +1,11 @@
 """Background worker: `python -m llmcoder.worker <spec_path>`. The key comes from LLMCODER_KEY_<PROVIDER>."""
 import os
-import re
 import sys
 from pathlib import Path
 
 from llmcoder.providers import make_provider
+from llmcoder.redact import redact  # noqa: F401  (re-exported: `worker.redact`)
 from llmcoder.run import acquire_lock, load_spec, run_online, write_manifest
-
-
-_SECRET = re.compile(r"(?i)\b(?:api_?key|key)\s*[=:]\s*\S+|\bsk-[A-Za-z0-9_\-]{6,}")
-
-
-def redact(text: str, key: str | None = None) -> str:
-    if key:
-        text = text.replace(key, "***")
-    return _SECRET.sub("***", text)
 
 
 def main(argv: list[str]) -> int:

@@ -636,3 +636,57 @@ def test_batch_cap_is_a_total_across_runs(env, monkeypatch):
         cli.main(["run", str(proj), *BATCH, "--runs", "3", "--cap", cap])
     assert "in total" in str(e.value) and "run-3" in str(e.value)
     assert not list(proj.glob("runs/*"))
+
+
+# ---- A-fixes: Haiku disabled, --max-tokens, collect redaction ----
+def test_cli_thinking_disabled_reaches_the_payload(env, monkeypatch):
+    proj = _ready(env)
+    p = fake(monkeypatch, 3)
+    assert cli.main(["run", str(proj), *RUN, "--thinking", "disabled", "--effort", "low"]) == 0
+    assert p.calls and all(c["thinking"] == {"type": "disabled"} for c in p.calls)
+
+
+def test_cli_thinking_disabled_at_xhigh_refused(env, monkeypatch):
+    proj = _ready(env)
+    p = fake(monkeypatch, 3)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["run", str(proj), *RUN, "--thinking", "disabled", "--effort", "xhigh"])
+    assert "works only at low, medium or high effort" in str(e.value)
+    assert not p.calls and not list(proj.glob("runs/*"))
+
+
+def test_cli_max_tokens_reaches_payload_and_run_id(env, monkeypatch):
+    proj = _ready(env)
+    p = fake(monkeypatch, 6)
+    assert cli.main(["run", str(proj), *RUN, "--max-tokens", "1000"]) == 0
+    assert {c["max_tokens"] for c in p.calls} == {1000}
+    assert cli.main(["run", str(proj), *RUN]) == 0  # default max_tokens: its own run id
+    assert {c["max_tokens"] for c in p.calls[3:]} == {8192}
+    assert len(list(proj.glob("runs/*"))) == 2
+
+
+@pytest.mark.parametrize("value", ["100", "99999999"])
+def test_cli_max_tokens_out_of_range_is_a_clear_error(env, monkeypatch, value):
+    proj = _ready(env)
+    p = fake(monkeypatch, 3)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["run", str(proj), *RUN, "--max-tokens", value])
+    assert "--max-tokens" in str(e.value) and "256" in str(e.value)
+    assert not p.calls and not list(proj.glob("runs/*"))
+
+
+def test_collect_failure_text_is_redacted_and_truncated(env, monkeypatch, capsys):
+    proj, d = _run_with_batches(env, monkeypatch, ids=("b1",))
+    secret = "sk-ant-SECRETVALUE123"
+    monkeypatch.setattr(cli, "get_key", lambda provider: secret)
+
+    def boom(spec, batch_id, client, directory=None):
+        raise RuntimeError(f"GET https://x/y?key=AIzaFAKE999&z=1 failed for {secret} " + "x" * 600)
+
+    monkeypatch.setattr(cli, "collect_batch", boom)
+    capsys.readouterr()
+    assert cli.main(["collect", str(proj)]) == 1
+    err = capsys.readouterr().err
+    assert "SECRETVALUE123" not in err and "AIzaFAKE999" not in err and "***" in err
+    line = next(l for l in err.splitlines() if l.startswith("FAILED"))
+    assert len(line.split(": ", 1)[1]) <= 300

@@ -53,7 +53,7 @@ MODELS = {
     "gemini-3.1-pro-preview": ModelSpec("gemini", ("low", "medium", "high"), "high", status="preview"),
     "gemini-3-flash-preview": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "high", status="preview"),
     "claude-sonnet-5-5": ModelSpec("claude", EFFORTS, "high", thinking_modes=("adaptive", "between_tools")),
-    "claude-haiku-5-5": ModelSpec("claude", EFFORTS, "medium", thinking_modes=("adaptive",)),
+    "claude-haiku-5-5": ModelSpec("claude", EFFORTS, "medium", thinking_modes=("adaptive", "disabled")),
     "claude-opus-5-5": ModelSpec("claude", EFFORTS, "medium", thinking_modes=("adaptive",)),
     "claude-fable-5-2": ModelSpec("claude", EFFORTS, "high", thinking_modes=("adaptive",)),
     "claude-fable-5-1": ModelSpec("claude", EFFORTS, "high", thinking_modes=("adaptive",)),
@@ -93,6 +93,8 @@ class GenerationConfig:
             raise ValueError(f"Unsupported thinking mode for {self.model}: {self.thinking}")
         if self.thinking == "between_tools" and self.effort not in ("low", "medium", "high"):
             raise ValueError("between_tools requires low, medium, or high effort.")
+        if self.model == "claude-haiku-5-5" and self.thinking == "disabled" and self.effort not in ("low", "medium", "high"):
+            raise ValueError("Haiku 5.5 thinking 'disabled' works only at low, medium or high effort.")
         if type(self.max_tokens) is not int or not 256 <= self.max_tokens <= spec.max_tokens:
             raise ValueError(f"Output token limit must be 256–{spec.max_tokens}.")
         if temperature is not None:

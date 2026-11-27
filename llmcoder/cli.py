@@ -21,6 +21,7 @@ from llmcoder.project import (init_project, load_project, load_project_dataset, 
                               save_project, scan_project)
 from llmcoder.prompt import STRATEGY_FOLDERS
 from llmcoder.providers import make_provider, sdk_client
+from llmcoder.redact import redact
 from llmcoder.run import (RunLockedError, RunSpec, acquire_lock, effective_temperatures, load_spec,
                           run_dir, run_id, run_online, save_spec, start_background, write_manifest)
 
@@ -32,7 +33,7 @@ _USER_ERRORS = (ValueError, FileNotFoundError, KeyMissingError, RunLockedError, 
 
 
 def resolve_generation(model: str, effort: str | None, thinking: str | None,
-                       temps: list[float] | None) -> GenerationConfig:
+                       temps: list[float] | None, max_tokens: int | None = None) -> GenerationConfig:
     """Pick effort/thinking so the requested temperatures are allowed where the model can do so."""
     if model not in MODELS:
         raise SystemExit(f"Unknown model: {model}. Known models: {', '.join(MODELS)}")
@@ -45,7 +46,7 @@ def resolve_generation(model: str, effort: str | None, thinking: str | None,
             effort = "none"
     effort = spec.default_effort if effort is None else effort
     thinking = (spec.thinking_modes[0] if spec.thinking_modes else "") if thinking is None else thinking
-    config = GenerationConfig(model, effort, thinking, spec.default_max_tokens)
+    config = GenerationConfig(model, effort, thinking, spec.default_max_tokens if max_tokens is None else max_tokens)
     if temps and not config.allows_temperature:
         raise SystemExit(f"{model} does not accept --temp with these settings. Vary the reasoning with "
                          "--effort instead, or choose a model that supports temperature.")
@@ -54,6 +55,8 @@ def resolve_generation(model: str, effort: str | None, thinking: str | None,
         for t in temps:
             config.validate(t)
     except ValueError as e:
+        if max_tokens is not None and "Output token limit" in str(e):
+            raise SystemExit(f"--max-tokens {max_tokens}: {e}")
         raise SystemExit(str(e))
     return config
 
@@ -124,7 +127,7 @@ def cmd_run(args) -> int:
     cfg = load_project(project_dir)
     _pii_gate(project_dir, cfg, args.accept_pii)
     temps = args.temp or []
-    generation = resolve_generation(args.model, args.effort, args.thinking, temps)
+    generation = resolve_generation(args.model, args.effort, args.thinking, temps, args.max_tokens)
     provider = generation.spec.provider
     key = get_key(provider)
     dataset = load_project_dataset(cfg)
@@ -235,16 +238,19 @@ def cmd_collect(args) -> int:
         for m in _batch_metas(d):
             if m.get("status") in ("collected", "abandoned"):
                 continue
+            key = None
             try:
                 spec = load_spec(d / "spec.json")
-                client = sdk_client(m["provider"], get_key(m["provider"]))
+                key = get_key(m["provider"])
+                client = sdk_client(m["provider"], key)
                 s = collect_batch(spec, m["batch_id"], client, directory=d)
             except BatchNotReadyError as e:
                 not_ready += 1
                 failures.append(f"NOT READY {d.name} batch {m['batch_id']}: {e}")
                 continue
             except Exception as e:  # one batch's problem (key, network, collect error) must not stop the rest
-                failures.append(f"FAILED {d.name} batch {m['batch_id']}: {type(e).__name__}: {e}")
+                text = redact(f"{type(e).__name__}: {e}", key)[:300]  # redact first: a cut key would no longer match
+                failures.append(f"FAILED {d.name} batch {m['batch_id']}: {text}")
                 continue
             print(f"{d.name}: collected {m['batch_id']}: done {s.done}, failed {len(s.failed)}, "
                   f"est. cost ${s.est_cost_usd:.4f}")
@@ -342,6 +348,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--strategy", required=True, choices=sorted(STRATEGY_FOLDERS))
     s.add_argument("--effort")
     s.add_argument("--thinking")
+    s.add_argument("--max-tokens", type=int, metavar="N", help="output token limit per request (256 up to the "
+                   "model's cap; thinking tokens count). Part of the run id. Default: the model's default")
     s.add_argument("--temp", type=_temp, nargs="+", help=f"temperatures (e.g. {TEMP_CHOICES})")
     s.add_argument("--runs", type=int, default=1)
     s.add_argument("--batch", action="store_true")
