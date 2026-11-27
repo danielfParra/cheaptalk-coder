@@ -351,7 +351,7 @@ def collect_batch(spec: RunSpec, batch_id: str, client) -> RunSummary:
                 summary.est_cost_usd += BATCH_DISCOUNT * (comp.input_tokens * price[0]
                                                           + comp.output_tokens * price[1]) / 1e6
             try:
-                labels = parse_answer(comp.text, spec.label_keys)
+                labels = parse_answer(comp.text, spec.label_keys, spec.label_aliases)
             except ParseError as e:
                 fail(row_id, e.snippet)
                 continue

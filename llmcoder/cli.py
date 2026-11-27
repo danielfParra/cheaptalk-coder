@@ -1,0 +1,324 @@
+"""`llmcoder` command line: argparse subcommands over the engine modules."""
+import argparse
+import getpass
+import json
+import os
+import sys
+from datetime import date
+from pathlib import Path
+
+from llmcoder import check_models
+from llmcoder.agreement import agreement_table, write_agreement
+from llmcoder.batch import (BatchCollectError, BatchNotReadyError, BatchPendingError, collect_batch,
+                            submit_batch)
+from llmcoder.catalog import MODELS, GenerationConfig
+from llmcoder.export import paper_layout
+from llmcoder.keys import KeyMissingError, get_key, set_key
+from llmcoder.parse import PAPER_ALIASES, PAPER_LABEL_KEYS
+from llmcoder.project import (init_project, load_project, load_project_dataset, load_project_sections,
+                              save_project, scan_project)
+from llmcoder.prompt import STRATEGY_FOLDERS
+from llmcoder.providers import make_provider, sdk_client
+from llmcoder.run import (RunLockedError, RunSpec, acquire_lock, effective_temperatures, load_spec,
+                          run_dir, run_id, run_online, save_spec, start_background, write_manifest)
+
+PROVIDERS = ("claude", "chatgpt", "gemini")
+TEMP_CHOICES = "0, 0.1, 0.5, 1, 1.2"
+_USER_ERRORS = (ValueError, FileNotFoundError, KeyMissingError, RunLockedError, BatchPendingError,
+                BatchNotReadyError, BatchCollectError)
+
+
+def resolve_generation(model: str, effort: str | None, thinking: str | None,
+                       temps: list[float] | None) -> GenerationConfig:
+    """Pick effort/thinking so the requested temperatures are allowed where the model can do so."""
+    if model not in MODELS:
+        raise SystemExit(f"Unknown model: {model}. Known models: {', '.join(MODELS)}")
+    spec = MODELS[model]
+    temps = list(temps or [])
+    if temps:
+        if thinking is None and "disabled" in spec.thinking_modes:
+            thinking = "disabled"
+        if effort is None and spec.temperature == "none":
+            effort = "none"
+    effort = spec.default_effort if effort is None else effort
+    thinking = (spec.thinking_modes[0] if spec.thinking_modes else "") if thinking is None else thinking
+    config = GenerationConfig(model, effort, thinking, spec.default_max_tokens)
+    if temps and not config.allows_temperature:
+        raise SystemExit(f"{model} does not accept --temp with these settings. Vary the reasoning with "
+                         "--effort instead, or choose a model that supports temperature.")
+    try:
+        config.validate()
+        for t in temps:
+            config.validate(t)
+    except ValueError as e:
+        raise SystemExit(str(e))
+    return config
+
+
+def _temp(text: str):
+    value = float(text)
+    return int(value) if value.is_integer() else value
+
+
+# ---------------------------------------------------------------- commands
+def cmd_init(args) -> int:
+    if args.labels_from_paper:
+        keys, aliases = PAPER_LABEL_KEYS[args.labels_from_paper], PAPER_ALIASES.get(args.labels_from_paper)
+    else:
+        keys, aliases = [k.strip() for k in args.labels.split(",") if k.strip()], None
+    path = init_project(Path(args.project_dir), Path(args.csv), args.message_col, args.game_col,
+                        args.keep_col or [], Path(args.prompts) if args.prompts else None, keys, aliases)
+    print(f"Project created: {path}\nNext: llmcoder pii {args.project_dir}")
+    return 0
+
+
+def cmd_pii(args) -> int:
+    hits = scan_project(Path(args.project_dir))
+    for h in hits:
+        print(f"{h.row_id} {h.kind} {h.match}")
+    if hits:
+        print(f"{len(hits)} possible personal-data hit(s). Review them; to send anyway, pass "
+              "--accept-pii to `llmcoder run`.")
+    else:
+        print("No personal-data hits. You can run `llmcoder run` now.")
+    return 0
+
+
+def cmd_keys_set(args) -> int:
+    value = getpass.getpass(f"API key for {args.provider}: ").strip()
+    if not value:
+        raise SystemExit("Empty key; nothing saved.")
+    set_key(args.provider, value)
+    print(f"Key saved for {args.provider}.")
+    return 0
+
+
+def _pii_gate(project_dir: Path, cfg: dict, accept: bool) -> None:
+    pii = cfg["pii"]
+    if not pii["scanned"]:
+        raise SystemExit(f"Personal-data scan not done. Run `llmcoder pii {project_dir}` first.")
+    if accept and not pii["accepted"]:
+        pii["accepted"] = True
+        save_project(project_dir, cfg)
+    if pii["hits"] and not pii["accepted"]:
+        raise SystemExit(f"The scan found {pii['hits']} possible personal-data hit(s). Review them with "
+                         f"`llmcoder pii {project_dir}`, then pass --accept-pii to send anyway.")
+
+
+def cmd_run(args) -> int:
+    if args.runs < 1:
+        raise SystemExit("--runs must be at least 1.")
+    project_dir = Path(args.project_dir).resolve()
+    cfg = load_project(project_dir)
+    _pii_gate(project_dir, cfg, args.accept_pii)
+    if cfg.get("section_order", "code") != "code":
+        raise SystemExit(f"section_order {cfg['section_order']!r} is not supported yet; use 'code'.")
+    temps = args.temp or []
+    generation = resolve_generation(args.model, args.effort, args.thinking, temps)
+    provider = generation.spec.provider
+    key = get_key(provider)
+    dataset = load_project_dataset(cfg)
+    sections = load_project_sections(project_dir, cfg)
+    specs = [RunSpec(project_dir=project_dir, dataset=dataset, sections=sections, strategy=args.strategy,
+                     label_keys=cfg["label_keys"], generation=generation, temperatures=temps or [None],
+                     run_label=f"run-{n}", batch=args.batch, structured=args.structured,
+                     cost_cap_usd=args.cap, label_aliases=cfg.get("label_aliases"))
+             for n in range(1, args.runs + 1)]
+    client = sdk_client(provider, key) if args.batch else None
+    live = make_provider(provider, key) if args.foreground and not args.batch else None
+    for spec in specs:
+        directory = run_dir(spec)
+        spec_path = directory / "spec.json"
+        save_spec(spec, spec_path)
+        rid = run_id(spec)
+        if args.batch:
+            for t in effective_temperatures(spec):
+                print(f"{rid} {spec.run_label}: batch {submit_batch(spec, t, client)} submitted "
+                      f"(temperature {t if t is not None else 'default'}). Later: llmcoder collect")
+        elif live is not None:
+            with acquire_lock(directory):
+                write_manifest(spec, directory)
+                s = run_online(spec, live)
+            print(f"{rid} {spec.run_label}: done {s.done}, failed {len(s.failed)}, "
+                  f"est. cost ${s.est_cost_usd:.4f}")
+        else:
+            pid = start_background(spec_path, env={**os.environ, f"LLMCODER_KEY_{provider.upper()}": key})
+            print(f"{rid} {spec.run_label}: started in background, PID {pid}. Check: llmcoder status "
+                  f"{args.project_dir}")
+    return 0
+
+
+def _run_dirs(project_dir: Path) -> list[Path]:
+    return sorted(p for p in (Path(project_dir) / "runs").glob("*") if p.is_dir())
+
+
+def _batch_metas(directory: Path) -> list[dict]:
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted((directory / "batches").glob("*.json"))]
+
+
+def cmd_status(args) -> int:
+    for d in _run_dirs(Path(args.project_dir)):
+        label = ""
+        if (d / "spec.json").exists():
+            label = json.loads((d / "spec.json").read_text(encoding="utf-8")).get("run_label", "")
+        print(f"{d.name} {label}")
+        if (d / "progress.json").exists():
+            print("  progress:", (d / "progress.json").read_text(encoding="utf-8"))
+        for m in _batch_metas(d):
+            if m.get("status") != "collected":
+                print(f"  batch {m['batch_id']} ({m.get('status')}, temperature {m.get('temperature')})")
+        if (d / "worker_error.txt").exists():
+            print("  worker error:", (d / "worker_error.txt").read_text(encoding="utf-8"))
+    return 0
+
+
+def cmd_collect(args) -> int:
+    for d in _run_dirs(Path(args.project_dir)):
+        for m in _batch_metas(d):
+            if m.get("status") == "collected":
+                continue
+            spec = load_spec(d / "spec.json")
+            client = sdk_client(m["provider"], get_key(m["provider"]))
+            try:
+                s = collect_batch(spec, m["batch_id"], client)
+            except BatchNotReadyError as e:
+                print(f"{d.name}: {e}")
+                continue
+            print(f"{d.name}: collected {m['batch_id']}: done {s.done}, failed {len(s.failed)}, "
+                  f"est. cost ${s.est_cost_usd:.4f}")
+    return 0
+
+
+def cmd_agree(args) -> int:
+    project_dir = Path(args.project_dir)
+    cfg = load_project(project_dir)
+    files = {}
+    for rid in args.runs:
+        found = sorted((project_dir / "runs" / rid).glob("results_line*_modeuser.csv"))
+        if not found:
+            raise SystemExit(f"No result files for run {rid}.")
+        files.update({f"{rid}/{f.name}": f for f in found})
+    table = agreement_table(files, cfg["label_keys"])
+    path = write_agreement(table, project_dir / "agreement")
+    print(table.to_string(index=False))
+    print(f"Saved: {path}")
+    return 0
+
+
+def cmd_export(args) -> int:
+    d = Path(args.project_dir) / "runs" / args.run
+    spec_path = d / "spec.json"
+    if not spec_path.exists():
+        raise SystemExit(f"Run {args.run} not found in {args.project_dir}.")
+    data = json.loads(spec_path.read_text(encoding="utf-8"))
+    provider = MODELS[data["generation"]["model"]].provider
+    files = paper_layout(d, Path(args.paper_layout), provider, args.project_name,
+                         STRATEGY_FOLDERS[data["strategy"]], include_errors=not args.no_errors)
+    for f in files:
+        print(f)
+    return 0
+
+
+def cmd_check_models(args) -> int:
+    names = args.model or list(MODELS)
+    report = []
+    for name in names:
+        if name not in MODELS:
+            raise SystemExit(f"Unknown model: {name}")
+        try:
+            key = get_key(MODELS[name].provider)
+        except KeyMissingError as e:
+            if args.model:
+                raise SystemExit(str(e))
+            continue  # no key for this provider: skip it when checking everything
+        report.append(check_models.probe_model(name, key))
+    for r in report:
+        rejected = "; ".join(f"{k}: {v}" for k, v in r["rejected"].items())
+        print(f"{r['model']:<28} accepted: {', '.join(r['accepted']) or '-':<24} rejected: {rejected or '-'}")
+    out = Path(f"check_models_{date.today().isoformat()}.json")
+    out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(f"Saved: {out}")
+    return 0
+
+
+# ---------------------------------------------------------------- parser
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="llmcoder")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("init", help="create a project from a CSV and a prompt folder")
+    s.add_argument("project_dir")
+    s.add_argument("--csv", required=True)
+    s.add_argument("--message-col", required=True)
+    s.add_argument("--game-col")
+    s.add_argument("--keep-col", action="append")
+    s.add_argument("--prompts")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--labels-from-paper", choices=sorted(PAPER_LABEL_KEYS))
+    g.add_argument("--labels", help="comma-separated label keys")
+    s.set_defaults(func=cmd_init)
+
+    s = sub.add_parser("pii", help="scan the texts that would be sent for personal data")
+    s.add_argument("project_dir")
+    s.set_defaults(func=cmd_pii)
+
+    s = sub.add_parser("keys", help="manage API keys")
+    ks = s.add_subparsers(dest="keys_command", required=True)
+    k = ks.add_parser("set", help="save a key in the OS keychain (read from a hidden prompt)")
+    k.add_argument("provider", choices=PROVIDERS)
+    k.set_defaults(func=cmd_keys_set)
+
+    s = sub.add_parser("run", help="code the messages")
+    s.add_argument("project_dir")
+    s.add_argument("--model", required=True)
+    s.add_argument("--strategy", required=True, choices=sorted(STRATEGY_FOLDERS))
+    s.add_argument("--effort")
+    s.add_argument("--thinking")
+    s.add_argument("--temp", type=_temp, nargs="+", help=f"temperatures (e.g. {TEMP_CHOICES})")
+    s.add_argument("--runs", type=int, default=1)
+    s.add_argument("--batch", action="store_true")
+    s.add_argument("--structured", action="store_true")
+    s.add_argument("--cap", type=float, help="stop sending when the estimated cost reaches this many USD")
+    s.add_argument("--foreground", action="store_true")
+    s.add_argument("--accept-pii", action="store_true")
+    s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("status", help="show progress and pending batches")
+    s.add_argument("project_dir")
+    s.set_defaults(func=cmd_status)
+
+    s = sub.add_parser("collect", help="collect ended batches")
+    s.add_argument("project_dir")
+    s.set_defaults(func=cmd_collect)
+
+    s = sub.add_parser("agree", help="inter-rater agreement across runs")
+    s.add_argument("project_dir")
+    s.add_argument("--runs", nargs="+", required=True)
+    s.set_defaults(func=cmd_agree)
+
+    s = sub.add_parser("export", help="copy results into the paper folder layout")
+    s.add_argument("project_dir")
+    s.add_argument("--run", required=True)
+    s.add_argument("--paper-layout", required=True, metavar="RESULTS_ROOT")
+    s.add_argument("--project-name", required=True)
+    s.add_argument("--no-errors", action="store_true")
+    s.set_defaults(func=cmd_export)
+
+    s = sub.add_parser("check-models", help="LIVE: tiny call per model; spends credits")
+    s.add_argument("--model", nargs="+")
+    s.set_defaults(func=cmd_check_models)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except KeyError as e:
+        raise SystemExit(f"Error: {e.args[0]}")
+    except _USER_ERRORS as e:
+        raise SystemExit(str(e))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

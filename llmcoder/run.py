@@ -51,6 +51,7 @@ class RunSpec:
     structured: bool = False
     workers: int = 8
     cost_cap_usd: float | None = None
+    label_aliases: dict[str, str] | None = None
 
 
 @dataclass
@@ -222,7 +223,7 @@ def run_online(spec: RunSpec, provider: Provider, *, progress: Callable[[dict], 
                             summary.est_cost_usd += (comp.input_tokens * price[0]
                                                      + comp.output_tokens * price[1]) / 1e6
                         try:
-                            labels = parse_answer(comp.text, spec.label_keys)
+                            labels = parse_answer(comp.text, spec.label_keys, spec.label_aliases)
                         except ParseError as e:
                             log_error(row.row_id, e.snippet)
                             continue
@@ -315,6 +316,7 @@ def save_spec(spec: RunSpec, path: Path) -> None:
         "structured": spec.structured,
         "workers": spec.workers,
         "cost_cap_usd": spec.cost_cap_usd,
+        "label_aliases": spec.label_aliases,
     }
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -332,7 +334,8 @@ def load_spec(path: Path) -> RunSpec:
         project_dir=Path(d["project_dir"]), dataset=ds, sections=PromptSections(**d["sections"]),
         strategy=d["strategy"], label_keys=d["label_keys"], generation=GenerationConfig(**d["generation"]),
         temperatures=d["temperatures"], run_label=d["run_label"], batch=d["batch"],
-        structured=d["structured"], workers=d["workers"], cost_cap_usd=d["cost_cap_usd"])
+        structured=d["structured"], workers=d["workers"], cost_cap_usd=d["cost_cap_usd"],
+        label_aliases=d.get("label_aliases"))
 
 
 def start_background(spec_path: Path, env: dict[str, str]) -> int:
