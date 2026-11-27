@@ -184,7 +184,10 @@ def cmd_status(args) -> int:
             label = json.loads((d / "spec.json").read_text(encoding="utf-8")).get("run_label", "")
         print(f"{d.name} {label}")
         if (d / "progress.json").exists():
-            print("  progress:", (d / "progress.json").read_text(encoding="utf-8"))
+            raw = (d / "progress.json").read_text(encoding="utf-8")
+            print("  progress:", raw)
+            if json.loads(raw).get("capped"):
+                print("  stopped at the cost cap; rows left uncoded. Run again with a higher --cap to resume.")
         for m in _batch_metas(d):
             if m.get("status") != "collected":
                 print(f"  batch {m['batch_id']} ({m.get('status')}, temperature {m.get('temperature')})")

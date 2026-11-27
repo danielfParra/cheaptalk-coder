@@ -434,3 +434,14 @@ def test_pii_scan_handles_numeric_messages(tmp_path):
     cli.main(["init", str(proj), "--csv", str(data / "n.csv"), "--message-col", "msg", "--prompts",
               str(write_prompts(tmp_path / "p")), "--labels", "a,b"])
     assert isinstance(scan_project(proj), list)
+
+
+def test_status_reports_cap_stop(env, monkeypatch, capsys):
+    proj = _ready(env)
+    fake(monkeypatch, 3)
+    cli.main(["run", str(proj), *RUN])
+    (res,) = result_files(proj)
+    (res.parent / "progress.json").write_text(json.dumps({"done": 1, "total": 3, "capped": True}), encoding="utf-8")
+    capsys.readouterr()
+    cli.main(["status", str(proj)])
+    assert "stopped at the cost cap" in capsys.readouterr().out

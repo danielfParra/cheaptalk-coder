@@ -120,6 +120,8 @@ def test_end_to_end_paper1_matches_code(tmp_path, monkeypatch, capsys):
     assert list(out["row_id"]) == list(range(len(df))) and list(out["original_message"]) == list(df["message"])
     assert (out["discuss_coordinate"] == 1).all() and "discuss_coordinte" not in out.columns  # alias normalized
     assert (out["any_suggestion"] == 0).all()
+    want = ref.parse_llm_dict(answer)  # Code/'s own parser, verbatim
+    assert all(dict(row) == want for row in out[ref.EXPECTED_LABEL_KEYS].to_dict("records"))
 
     expected_prompt = ref.prompt_for(prompts, "few-shot")
     assert {c["system"][0]["text"] for c in fake.calls} == {expected_prompt}
