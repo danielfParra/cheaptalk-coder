@@ -1,12 +1,12 @@
 import os
 from pathlib import Path
 
+import pytest
+
 ANALYSIS = Path(os.environ.get(
     "LLMCODER_ANALYSIS",
     r"C:\Users\danie\Dropbox\Javeriana\Proyecto LLMS text\LLMS_Project\LLMS_analysis"))
 
-
-import pytest
 
 
 @pytest.fixture(autouse=True)

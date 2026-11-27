@@ -242,3 +242,53 @@ def test_label_aliases_roundtrip_and_used_in_parsing(tmp_path):
     run_online(loaded, FakeProvider([ok('{"discuss_coordinte": 1}')] * 3))
     res = next(p for p in (tmp_path / "proj" / "runs").glob("*/results_line_*.csv") if p.parent != directory)
     assert list(pd.read_csv(res)["discuss_coordinate"]) == [1, 1, 1]
+
+
+def test_manuscript_section_order_sent_and_changes_run_id(env, monkeypatch):
+    from llmcoder.prompt import MANUSCRIPT_ORDER, assemble_prompt, load_prompt_dir
+    proj, csv, prompts = env
+    cli.main(["init", str(proj), "--csv", str(csv), "--message-col", "msg", "--prompts", str(prompts),
+              "--labels", "a,b", "--section-order", "manuscript"])
+    assert load_project(proj)["section_order"] == "manuscript"
+    cli.main(["pii", str(proj)])
+    p = fake(monkeypatch, 3)
+    cli.main(["run", str(proj), *RUN])
+    sections = load_prompt_dir(prompts)
+    expected = assemble_prompt(sections, "few-shot", order=MANUSCRIPT_ORDER)
+    assert expected != assemble_prompt(sections, "few-shot")
+    assert p.calls[0]["system"][0]["text"] == expected
+    (res,) = result_files(proj)
+    assert json.loads((res.parent / "manifest.json").read_text())["section_order"] == "manuscript"
+    code_proj = env[0].parent / "proj_code"
+    cli.main(["init", str(code_proj), "--csv", str(csv), "--message-col", "msg", "--prompts", str(prompts),
+              "--labels", "a,b"])
+    cli.main(["pii", str(code_proj)])
+    fake(monkeypatch, 3)
+    cli.main(["run", str(code_proj), *RUN])
+    (res2,) = result_files(code_proj)
+    assert res.parent.name != res2.parent.name
+
+
+def test_run_unknown_section_order_raises(tmp_path):
+    from dataclasses import replace
+    from llmcoder.run import assembled_prompt
+    from tests.fakes import make_spec_dir
+    _, spec = make_spec_dir(tmp_path)
+    with pytest.raises(ValueError, match="section_order"):
+        assembled_prompt(replace(spec, section_order="x"))
+
+
+def test_worker_error_redacts_key(tmp_path, monkeypatch):
+    from llmcoder import worker
+    from tests.fakes import make_spec_dir
+    directory, spec = make_spec_dir(tmp_path)
+    monkeypatch.setenv("LLMCODER_KEY_CLAUDE", "sk-ant-SECRETVALUE123")
+
+    def boom(provider, key):
+        raise RuntimeError(f"auth failed for {key}; api_key=abc123 sk-other-TOKEN999")
+
+    monkeypatch.setattr(worker, "make_provider", boom)
+    assert worker.main([str(directory / "spec.json")]) == 1
+    text = (directory / "worker_error.txt").read_text()
+    assert "SECRETVALUE123" not in text and "abc123" not in text and "TOKEN999" not in text
+    assert "***" in text

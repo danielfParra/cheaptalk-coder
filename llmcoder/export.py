@@ -30,26 +30,33 @@ def paper_layout(run_dir: Path, results_root: Path, provider_folder: str, projec
                 / project_name / strategy_folder)
     dest_dir.mkdir(parents=True, exist_ok=True)
     errors = _last_errors(run_dir) if include_errors else {}
-    by_id = {}
+    by_id, spec = {}, None
     if errors:
         spec_path = run_dir / "spec.json"
         if not spec_path.exists():
             raise FileNotFoundError(f"{spec_path} is needed to export error rows (original messages).")
-        by_id = {r.row_id: r for r in load_spec(spec_path).dataset.rows}
+        spec = load_spec(spec_path)
+        by_id = {r.row_id: r for r in spec.dataset.rows}
+    names = {p.name for p in run_dir.glob("results_line*_modeuser.csv")}
+    if spec is not None:  # a temperature whose every row failed has no result file yet
+        names |= {result_filename(t, batch=spec.batch) for t, _ in errors}
     out: list[Path] = []
-    for src in sorted(run_dir.glob("results_line*_modeuser.csv")):
-        dest = dest_dir / src.name
-        batch = src.name.startswith("results_line_batch")
-        rows = []
-        done = {int(i) for i in pd.read_csv(src, usecols=["row_id"])["row_id"]}
-        for (temp, row_id), msg in errors.items():
-            if row_id not in done and row_id in by_id and result_filename(temp, batch=batch) == src.name:
-                rows.append(error_row(msg, by_id[row_id]))
-        if rows:
+    for name in sorted(names):
+        src, dest = run_dir / name, dest_dir / name
+        batch = name.startswith("results_line_batch")
+        done = {int(i) for i in pd.read_csv(src, usecols=["row_id"])["row_id"]} if src.exists() else set()
+        rows = [error_row(msg, by_id[row_id]) for (temp, row_id), msg in errors.items()
+                if row_id not in done and row_id in by_id and result_filename(temp, batch=batch) == name]
+        if src.exists() and not rows:
+            shutil.copy2(src, dest)
+        elif src.exists():
             df = pd.concat([pd.read_csv(src, dtype=str, keep_default_na=False), pd.DataFrame(rows)],
                            ignore_index=True)
             df.to_csv(dest, index=False, encoding="utf-8")
+        elif rows:
+            cols = [*spec.label_keys, "original_message", "row_id", *spec.dataset.keep_cols, "error"]
+            pd.DataFrame(rows).reindex(columns=cols).to_csv(dest, index=False, encoding="utf-8")
         else:
-            shutil.copy2(src, dest)
+            continue
         out.append(dest)
     return out

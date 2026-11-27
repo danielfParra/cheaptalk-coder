@@ -67,7 +67,8 @@ def cmd_init(args) -> int:
     else:
         keys, aliases = [k.strip() for k in args.labels.split(",") if k.strip()], None
     path = init_project(Path(args.project_dir), Path(args.csv), args.message_col, args.game_col,
-                        args.keep_col or [], Path(args.prompts) if args.prompts else None, keys, aliases)
+                        args.keep_col or [], Path(args.prompts) if args.prompts else None, keys, aliases,
+                        args.section_order)
     print(f"Project created: {path}\nNext: llmcoder pii {args.project_dir}")
     return 0
 
@@ -111,8 +112,6 @@ def cmd_run(args) -> int:
     project_dir = Path(args.project_dir).resolve()
     cfg = load_project(project_dir)
     _pii_gate(project_dir, cfg, args.accept_pii)
-    if cfg.get("section_order", "code") != "code":
-        raise SystemExit(f"section_order {cfg['section_order']!r} is not supported yet; use 'code'.")
     temps = args.temp or []
     generation = resolve_generation(args.model, args.effort, args.thinking, temps)
     provider = generation.spec.provider
@@ -122,7 +121,8 @@ def cmd_run(args) -> int:
     specs = [RunSpec(project_dir=project_dir, dataset=dataset, sections=sections, strategy=args.strategy,
                      label_keys=cfg["label_keys"], generation=generation, temperatures=temps or [None],
                      run_label=f"run-{n}", batch=args.batch, structured=args.structured,
-                     cost_cap_usd=args.cap, label_aliases=cfg.get("label_aliases"))
+                     cost_cap_usd=args.cap, label_aliases=cfg.get("label_aliases"),
+                     section_order=cfg.get("section_order", "code"))
              for n in range(1, args.runs + 1)]
     client = sdk_client(provider, key) if args.batch else None
     live = make_provider(provider, key) if args.foreground and not args.batch else None
@@ -253,6 +253,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--game-col")
     s.add_argument("--keep-col", action="append")
     s.add_argument("--prompts")
+    s.add_argument("--section-order", choices=("code", "manuscript"), default="code")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("--labels-from-paper", choices=sorted(PAPER_LABEL_KEYS))
     g.add_argument("--labels", help="comma-separated label keys")

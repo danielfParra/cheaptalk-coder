@@ -14,7 +14,7 @@ PROJECT_FILE = "project.yaml"
 
 def init_project(project_dir: Path, csv_path: Path, message_col: str, game_col: str | None,
                  keep_cols: list[str], prompt_dir: Path | None, label_keys: list[str],
-                 label_aliases: dict[str, str] | None = None) -> Path:
+                 label_aliases: dict[str, str] | None = None, section_order: str = "code") -> Path:
     project_dir, csv_path = Path(project_dir).resolve(), Path(csv_path).resolve()
     if csv_path.is_relative_to(project_dir):
         raise ValueError(f"The original CSV must stay outside the project folder ({project_dir}); "
@@ -37,7 +37,7 @@ def init_project(project_dir: Path, csv_path: Path, message_col: str, game_col: 
         "keep_cols": list(keep_cols),
         "label_keys": list(label_keys),
         "label_aliases": label_aliases,
-        "section_order": "code",
+        "section_order": section_order,
         "prompts_dir": "prompts",
         "pii": {"scanned": False, "hits": 0, "accepted": False},
     }

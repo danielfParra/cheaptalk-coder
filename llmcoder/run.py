@@ -25,7 +25,7 @@ from llmcoder.catalog import GenerationConfig, request_payload, run_fingerprint
 from llmcoder.dataset import Dataset, load_dataset
 from llmcoder.parse import ParseError, parse_answer
 from llmcoder.prices import PRICES
-from llmcoder.prompt import PromptSections, assemble_prompt, user_message
+from llmcoder.prompt import CODE_ORDER, MANUSCRIPT_ORDER, PromptSections, assemble_prompt, user_message
 from llmcoder.providers import FatalError, Provider, with_retry
 from llmcoder.results import ResultFile, make_row, result_filename
 
@@ -52,6 +52,7 @@ class RunSpec:
     workers: int = 8
     cost_cap_usd: float | None = None
     label_aliases: dict[str, str] | None = None
+    section_order: str = "code"
 
 
 @dataclass
@@ -72,14 +73,17 @@ class RunLockedError(RuntimeError):
 
 
 def assembled_prompt(spec: RunSpec) -> str:
-    return assemble_prompt(spec.sections, spec.strategy)
+    if spec.section_order not in ("code", "manuscript"):
+        raise ValueError(f"Unknown section_order: {spec.section_order!r} (use 'code' or 'manuscript').")
+    order = CODE_ORDER if spec.section_order == "code" else MANUSCRIPT_ORDER
+    return assemble_prompt(spec.sections, spec.strategy, order=order)
 
 
 def run_id(spec: RunSpec) -> str:
     ds = spec.dataset
     return run_fingerprint(spec.generation, assembled_prompt(spec), ds.source_sha256, ds.message_col,
                            ds.game_col, ds.keep_cols,
-                           f"{spec.run_label}|{spec.strategy}|structured={spec.structured}")
+                           f"{spec.run_label}|{spec.strategy}|structured={spec.structured}|order={spec.section_order}")
 
 
 def run_dir(spec: RunSpec) -> Path:
@@ -103,6 +107,7 @@ def write_manifest(spec: RunSpec, directory: Path) -> Path:
         "strategy": spec.strategy,
         "run_label": spec.run_label,
         "structured": spec.structured,
+        "section_order": spec.section_order,
         "prompt": prompt,
         "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         "dataset_sha256": ds.source_sha256,
@@ -317,6 +322,7 @@ def save_spec(spec: RunSpec, path: Path) -> None:
         "workers": spec.workers,
         "cost_cap_usd": spec.cost_cap_usd,
         "label_aliases": spec.label_aliases,
+        "section_order": spec.section_order,
     }
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -335,7 +341,7 @@ def load_spec(path: Path) -> RunSpec:
         strategy=d["strategy"], label_keys=d["label_keys"], generation=GenerationConfig(**d["generation"]),
         temperatures=d["temperatures"], run_label=d["run_label"], batch=d["batch"],
         structured=d["structured"], workers=d["workers"], cost_cap_usd=d["cost_cap_usd"],
-        label_aliases=d.get("label_aliases"))
+        label_aliases=d.get("label_aliases"), section_order=d.get("section_order", "code"))
 
 
 def start_background(spec_path: Path, env: dict[str, str]) -> int:

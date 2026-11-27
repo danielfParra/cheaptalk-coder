@@ -33,3 +33,16 @@ def test_export_appends_error_rows(tmp_path):
     assert list(df["row_id"]) == [0, 1, 2]  # row 0 and 1 succeeded: only row 2 is an error row
     assert df.loc[2, "error"] == "bad2" and df.loc[2, "original_message"] == "tercer mensaje"
     assert pd.isna(df.loc[0, "error"])
+
+
+def test_export_temperature_with_only_errors(tmp_path):
+    run_dir, spec = _setup(tmp_path)
+    (run_dir / "errors.jsonl").write_text(
+        "".join(json.dumps({"row_id": i, "temperature": 0.5, "error": f"e{i}"}) + "\n" for i in range(3)),
+        encoding="utf-8")
+    files = paper_layout(run_dir, tmp_path / "out", "claude", "proj", "0shot")
+    dest = next(f for f in files if f.name == result_filename(0.5, batch=False))
+    df = pd.read_csv(dest)
+    assert list(df.columns) == ["a", "b", "original_message", "row_id", "error"]
+    assert list(df["row_id"]) == [0, 1, 2] and df["a"].isna().all()
+    assert df.loc[1, "error"] == "e1" and df.loc[2, "original_message"] == "tercer mensaje"
