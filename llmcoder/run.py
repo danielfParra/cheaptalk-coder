@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Callable
 
 from llmcoder.catalog import GenerationConfig, request_payload, run_fingerprint
-from llmcoder.dataset import Dataset, load_dataset
+from llmcoder.dataset import Dataset, load_dataset, subset_dataset
 from llmcoder.parse import ParseError, parse_answer
 from llmcoder.prices import PRICES, price_for, stale_warning, today, usage_cost
 from llmcoder.prompt import CODE_ORDER, MANUSCRIPT_ORDER, PromptSections, assemble_prompt, user_message
@@ -53,6 +53,9 @@ class RunSpec:
     cost_cap_usd: float | None = None
     label_aliases: dict[str, str] | None = None
     section_order: str = "code"
+    row_ids: list[int] | None = None
+    excluded_run: str | None = None
+    base_row_ids: list[int] | None = None
 
 
 @dataclass
@@ -83,9 +86,12 @@ def assembled_prompt(spec: RunSpec) -> str:
 
 def run_id(spec: RunSpec) -> str:
     ds = spec.dataset
+    label = f"{spec.run_label}|{spec.strategy}|structured={spec.structured}|order={spec.section_order}"
+    if spec.row_ids is not None:
+        rhash = hashlib.sha256(json.dumps(sorted(spec.row_ids)).encode("utf-8")).hexdigest()[:12]
+        label += f"|rows={rhash}"
     return run_fingerprint(spec.generation, assembled_prompt(spec), ds.source_sha256, ds.message_col,
-                           ds.game_col, ds.keep_cols,
-                           f"{spec.run_label}|{spec.strategy}|structured={spec.structured}|order={spec.section_order}")
+                           ds.game_col, ds.keep_cols, label)
 
 
 def run_dir(spec: RunSpec) -> Path:
@@ -110,6 +116,8 @@ def write_manifest(spec: RunSpec, directory: Path) -> Path:
         "run_label": spec.run_label,
         "structured": spec.structured,
         "section_order": spec.section_order,
+        "subset": spec.row_ids is not None,
+        **({"excluded_run": spec.excluded_run} if spec.excluded_run else {}),
         "prompt": prompt,
         "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         "dataset_sha256": ds.source_sha256,
@@ -376,6 +384,9 @@ def save_spec(spec: RunSpec, path: Path) -> None:
         "cost_cap_usd": spec.cost_cap_usd,
         "label_aliases": spec.label_aliases,
         "section_order": spec.section_order,
+        "row_ids": sorted(spec.row_ids) if spec.row_ids is not None else None,
+        "excluded_run": spec.excluded_run,
+        "base_row_ids": sorted(spec.base_row_ids) if spec.base_row_ids is not None else None,
     }
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -395,12 +406,17 @@ def load_spec(path: Path) -> RunSpec:
     if ds.source_sha256 != ref["source_sha256"]:
         raise ValueError(f"The dataset {ref['source_path']} changed since this run was set up "
                          "(SHA-256 differs). Start a new run for the new data.")
+    row_ids = d.get("row_ids")
+    if row_ids is not None:
+        row_ids = sorted(int(i) for i in row_ids)
+        ds = subset_dataset(ds, row_ids)
     return RunSpec(
         project_dir=project_dir, dataset=ds, sections=PromptSections(**d["sections"]),
         strategy=d["strategy"], label_keys=d["label_keys"], generation=GenerationConfig(**d["generation"]),
         temperatures=d["temperatures"], run_label=d["run_label"], batch=d["batch"],
         structured=d["structured"], workers=d["workers"], cost_cap_usd=d["cost_cap_usd"],
-        label_aliases=d.get("label_aliases"), section_order=d.get("section_order", "code"))
+        label_aliases=d.get("label_aliases"), section_order=d.get("section_order", "code"),
+        row_ids=row_ids, excluded_run=d.get("excluded_run"), base_row_ids=d.get("base_row_ids"))
 
 
 def start_background(spec_path: Path, env: dict[str, str]) -> int:

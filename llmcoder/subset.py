@@ -1,0 +1,102 @@
+"""Subset selection helpers: --rows file parsing, stratified sampling, and --exclude-run checks."""
+from __future__ import annotations
+
+import csv
+import json
+import math
+import random
+from pathlib import Path
+
+import pandas as pd
+
+
+def _parse_int(text: str, source: Path) -> int:
+    s = str(text).strip()
+    try:
+        return int(s)
+    except ValueError:
+        raise ValueError(f"Invalid row_id {s!r} in {source}.") from None
+
+
+def load_row_ids_file(path: Path) -> list[int]:
+    """Read integer row_ids from a CSV (`row_id` column) or plain text (one id per line)."""
+    path = Path(path)
+    text = path.read_text(encoding="utf-8-sig")
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        raise ValueError(f"No row_ids found in {path}.")
+    first_cols = [c.strip() for c in next(csv.reader([lines[0]]))]
+    if "row_id" in first_cols:
+        reader = csv.DictReader(lines)
+        ids = [_parse_int(row["row_id"], path) for row in reader if str(row.get("row_id", "")).strip()]
+    else:
+        ids = [_parse_int(ln, path) for ln in lines]
+    if not ids:
+        raise ValueError(f"No row_ids found in {path}.")
+    return sorted(set(ids))
+
+
+def sample_row_ids(row_ids: list[int], n: int, seed: int = 42,
+                   strata: dict[int, str] | None = None) -> list[int]:
+    """Reproducible random or proportionally stratified sample of `n` row_ids."""
+    pool = sorted(set(row_ids))
+    if n < 1 or n > len(pool):
+        raise ValueError(f"--sample must be between 1 and {len(pool)} (got {n}).")
+    rng = random.Random(seed)
+    if strata is None:
+        return sorted(rng.sample(pool, n))
+
+    groups: dict[str, list[int]] = {}
+    for rid in pool:
+        groups.setdefault(strata.get(rid, ""), []).append(rid)
+    keys = sorted(groups)
+    total = len(pool)
+
+    # Largest-remainder allocation, ensuring at least 1 per stratum when n allows.
+    exact = {k: n * len(groups[k]) / total for k in keys}
+    if n >= len(keys):
+        alloc = {k: min(len(groups[k]), max(1, math.floor(exact[k]))) for k in keys}
+        while sum(alloc.values()) > n:
+            # Trim 1 from the stratum with the smallest remainder above its floor=1
+            cands = [k for k in keys if alloc[k] > 1]
+            k_drop = min(cands, key=lambda k: (exact[k] - alloc[k], -alloc[k], k))
+            alloc[k_drop] -= 1
+    else:
+        alloc = {k: math.floor(exact[k]) for k in keys}
+
+    rem = n - sum(alloc.values())
+    if rem > 0:
+        order = sorted(
+            [k for k in keys if alloc[k] < len(groups[k])],
+            key=lambda k: (-(exact[k] - math.floor(exact[k])), k),
+        )
+        for k in order[:rem]:
+            alloc[k] += 1
+
+    chosen: list[int] = []
+    for k in keys:
+        chosen.extend(rng.sample(groups[k], alloc[k]))
+    return sorted(chosen)
+
+
+def coded_row_ids_for_exclude(excl_dir: Path) -> set[int]:
+    """Row_ids already coded in `excl_dir`; refuses if the run is missing or has uncollected batches."""
+    excl_dir = Path(excl_dir)
+    if not (excl_dir / "spec.json").exists():
+        raise FileNotFoundError(f"Excluded run {excl_dir.name} not found in {excl_dir.parent}.")
+    bdir = excl_dir / "batches"
+    if bdir.is_dir():
+        for p in sorted(bdir.glob("*.json")):
+            meta = json.loads(p.read_text(encoding="utf-8"))
+            if meta.get("status") in ("pending", "ended"):
+                raise ValueError(
+                    f"Cannot exclude run {excl_dir.name}: batch {meta['batch_id']} is still "
+                    f"{meta.get('status')} (uncollected). Run `llmcoder collect` first."
+                )
+    done: set[int] = set()
+    for p in sorted(excl_dir.glob("results_line*_modeuser.csv")):
+        if p.stat().st_size == 0:
+            continue
+        df = pd.read_csv(p, usecols=["row_id"])
+        done.update(int(x) for x in df["row_id"].dropna())
+    return done

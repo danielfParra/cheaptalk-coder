@@ -82,3 +82,28 @@ def write_sendable(dataset: Dataset, project_dir: Path) -> Path:
     out = out_dir / "sendable.csv"
     pd.DataFrame(cols).to_csv(out, index=False, encoding="utf-8")
     return out
+
+
+def load_column(csv_path: Path, message_col: str, col: str) -> dict[int, str]:
+    """Values of `col` keyed by `row_id` (same `dropna` index as `load_dataset`)."""
+    csv_path = Path(csv_path)
+    df = _read(csv_path)
+    missing = [c for c in (message_col, col) if c not in df.columns]
+    if missing:
+        raise KeyError(f"Column(s) not found in {csv_path.name}: {', '.join(missing)}")
+    df = df.dropna(subset=[message_col]).reset_index(drop=True)
+    return {int(i): ("" if pd.isna(v) else str(v)) for i, v in enumerate(df[col])}
+
+
+def subset_dataset(dataset: Dataset, row_ids: list[int]) -> Dataset:
+    """Filter `dataset` to `row_ids` (sorted, original row_ids preserved without renumbering)."""
+    by_id = {r.row_id: r for r in dataset.rows}
+    unknown = [rid for rid in row_ids if rid not in by_id]
+    if unknown:
+        preview = ", ".join(str(x) for x in unknown[:10])
+        more = f" (+{len(unknown) - 10} more)" if len(unknown) > 10 else ""
+        raise ValueError(f"Unknown row_id(s) not in dataset: {preview}{more}.")
+    wanted = set(row_ids)
+    rows = [r for r in dataset.rows if r.row_id in wanted]
+    return Dataset(rows, dataset.source_path, dataset.source_sha256,
+                   dataset.message_col, dataset.game_col, list(dataset.keep_cols))

@@ -1,5 +1,6 @@
 """`llmcoder` command line: argparse subcommands over the engine modules."""
 import argparse
+import dataclasses
 import getpass
 import json
 import os
@@ -12,7 +13,7 @@ from llmcoder.agreement import agreement_table, write_agreement
 from llmcoder.batch import (BatchCollectError, BatchNotReadyError, BatchPendingError, abandon_batch,
                             collect_batch, estimate_batch, submit_batch)
 from llmcoder.catalog import MODELS, GenerationConfig
-from llmcoder.dataset import csv_columns
+from llmcoder.dataset import csv_columns, load_column, subset_dataset
 from llmcoder.export import ExportConflictError, paper_layout
 from llmcoder.keys import KeyMissingError, get_key, set_key
 from llmcoder.parse import PAPER_ALIASES, PAPER_LABEL_KEYS
@@ -24,6 +25,7 @@ from llmcoder.providers import make_provider, sdk_client
 from llmcoder.redact import redact
 from llmcoder.run import (RunLockedError, RunSpec, acquire_lock, effective_temperatures, load_spec,
                           run_dir, run_id, run_online, save_spec, start_background, write_manifest)
+from llmcoder.subset import coded_row_ids_for_exclude, load_row_ids_file, sample_row_ids
 
 PROVIDERS = ("claude", "chatgpt", "gemini")
 TEMP_CHOICES = "0, 0.1, 0.5, 1, 1.2"
@@ -117,6 +119,58 @@ def _pii_gate(project_dir: Path, cfg: dict, accept: bool) -> None:
                          f"`llmcoder pii {project_dir}`, then pass --accept-pii to send anyway.")
 
 
+def _find_exclude_run(project_dir: Path, exclude_run: str, generation: GenerationConfig,
+                      strategy: str, structured: bool, section_order: str, batch: bool,
+                      temps: list, run_label: str, source_sha256: str, base_row_ids: list[int] | None):
+    gen_d = dataclasses.asdict(generation)
+    for d in _run_dirs(project_dir):
+        sp = d / "spec.json"
+        if not sp.exists():
+            continue
+        data = json.loads(sp.read_text(encoding="utf-8"))
+        if (data.get("excluded_run") == exclude_run
+                and data.get("base_row_ids") == base_row_ids
+                and data.get("generation") == gen_d
+                and data.get("strategy") == strategy
+                and data.get("structured") == structured
+                and data.get("section_order", "code") == section_order
+                and data.get("batch") == batch
+                and data.get("temperatures") == temps
+                and data.get("run_label") == run_label
+                and (data.get("dataset") or {}).get("source_sha256") == source_sha256):
+            return d, data
+    return None
+
+
+def _select_subset(args, project_dir: Path, cfg: dict, dataset):
+    if args.rows and args.sample is not None:
+        raise SystemExit("--rows and --sample cannot be used together.")
+    if args.stratify and args.sample is None:
+        raise SystemExit("--stratify requires --sample.")
+    if args.exclude_run and args.sample is not None:
+        raise SystemExit("--exclude-run cannot be combined with --sample.")
+
+    base_row_ids: list[int] | None = None
+    chosen_ids: list[int] | None = None
+    if args.rows:
+        chosen_ids = load_row_ids_file(Path(args.rows))
+        subset_dataset(dataset, chosen_ids)  # validate unknown row_ids early
+        base_row_ids = list(chosen_ids)
+    elif args.sample is not None:
+        strata = load_column(Path(cfg["csv_path"]), cfg["message_col"], args.stratify) if args.stratify else None
+        chosen_ids = sample_row_ids([r.row_id for r in dataset.rows], args.sample, args.seed, strata)
+
+    if args.exclude_run:
+        excl_dir = project_dir / "runs" / args.exclude_run
+        excluded = coded_row_ids_for_exclude(excl_dir)
+        print(f"Excluding {len(excluded)} rows already coded in {args.exclude_run}")
+        base = chosen_ids if chosen_ids is not None else [r.row_id for r in dataset.rows]
+        chosen_ids = sorted(rid for rid in base if rid not in excluded)
+        if not chosen_ids:
+            raise SystemExit(f"Nothing to code: every row was already coded in {args.exclude_run}.")
+    return chosen_ids, base_row_ids
+
+
 def cmd_run(args) -> int:
     if args.runs < 1:
         raise SystemExit("--runs must be at least 1.")
@@ -135,13 +189,37 @@ def cmd_run(args) -> int:
     provider = generation.spec.provider
     key = get_key(provider)
     dataset = load_project_dataset(cfg)
+    chosen_ids, base_row_ids = _select_subset(args, project_dir, cfg, dataset)
     sections = load_project_sections(project_dir, cfg)
-    specs = [RunSpec(project_dir=project_dir, dataset=dataset, sections=sections, strategy=args.strategy,
-                     label_keys=cfg["label_keys"], generation=generation, temperatures=temps or [None],
-                     run_label=f"run-{n}", batch=args.batch, structured=args.structured,
-                     cost_cap_usd=args.cap, label_aliases=cfg.get("label_aliases"),
-                     section_order=cfg.get("section_order", "code"))
-             for n in range(1, args.runs + 1)]
+    section_order = cfg.get("section_order", "code")
+    eff_temps = temps or [None]
+    specs: list[RunSpec] = []
+    for n in range(1, args.runs + 1):
+        label = f"run-{n}"
+        if args.exclude_run:
+            existing = _find_exclude_run(project_dir, args.exclude_run, generation, args.strategy,
+                                         args.structured, section_order, args.batch, eff_temps,
+                                         label, dataset.source_sha256, base_row_ids)
+            if existing is not None:
+                ex_dir, ex_data = existing
+                ex_ids = sorted(int(x) for x in (ex_data.get("row_ids") or []))
+                if ex_ids != chosen_ids:
+                    raise SystemExit(
+                        f"Refusing to create a second run for --exclude-run {args.exclude_run}: "
+                        f"existing run {ex_dir.name} already froze its row list with these settings. "
+                        f"Resume or inspect {ex_dir.name} instead."
+                    )
+                reused = load_spec(ex_dir / "spec.json")
+                reused.cost_cap_usd = args.cap
+                specs.append(reused)
+                continue
+        run_ds = subset_dataset(dataset, chosen_ids) if chosen_ids is not None else dataset
+        specs.append(RunSpec(project_dir=project_dir, dataset=run_ds, sections=sections, strategy=args.strategy,
+                             label_keys=cfg["label_keys"], generation=generation, temperatures=eff_temps,
+                             run_label=label, batch=args.batch, structured=args.structured,
+                             cost_cap_usd=args.cap, label_aliases=cfg.get("label_aliases"),
+                             section_order=section_order, row_ids=chosen_ids, excluded_run=args.exclude_run,
+                             base_row_ids=base_row_ids))
     if args.batch:  # pre-submit estimate (always printed when priced) and cap gate
         if price_for(args.model, prices=PRICES) is not None:
             ests = [estimate_batch(spec, expected_output_tokens=args.expected_output_tokens) for spec in specs]
@@ -386,6 +464,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="confirm submitting a batch whose maximum possible cost exceeds --cap")
     s.add_argument("--foreground", action="store_true")
     s.add_argument("--accept-pii", action="store_true")
+    s.add_argument("--rows", metavar="FILE", help="text or CSV file of row_ids to code")
+    s.add_argument("--sample", type=int, metavar="N", help="sample N rows reproducibly")
+    s.add_argument("--seed", type=int, default=42, help="random seed for --sample (default 42)")
+    s.add_argument("--stratify", metavar="COL", help="CSV column to stratify --sample by")
+    s.add_argument("--exclude-run", metavar="RUN_ID",
+                   help="code all rows except those already coded in RUN_ID")
     s.set_defaults(func=cmd_run)
 
     s = sub.add_parser("status", help="show progress and pending batches")
