@@ -30,7 +30,7 @@ def main(argv: list[str]) -> int:
         provider = make_provider(provider_id, key)
         with acquire_lock(directory):
             write_manifest(spec, directory)
-            run_online(spec, provider)
+            run_online(spec, provider, directory=directory)
     except Exception as e:  # recorded as type and message only, never the key
         (directory / "worker_error.txt").write_text(redact(f"{type(e).__name__}: {e}", key), encoding="utf-8")
         return 1

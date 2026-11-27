@@ -70,6 +70,11 @@ def assemble_prompt(sections: PromptSections, strategy: str,
         raise ValueError(f"Unknown strategy: {strategy}")
     prompt = "\n".join(getattr(sections, name) for name in order)
     if extra[strategy] is not None:
+        if not extra[strategy].strip():
+            filename = {"few-shot": "fewShot.txt", "zero-shot-cot": "0shotCoT.txt",
+                        "few-shot-cot": "few-shotCoT.txt"}[strategy]
+            raise ValueError(f"Strategy {strategy} needs {filename} in the prompts folder, but the file is "
+                             "missing or empty. Add it, or choose another strategy.")
         prompt += "\n" + extra[strategy]
     return prompt
 

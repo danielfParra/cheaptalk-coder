@@ -130,8 +130,8 @@ def request_payload(config, prompt, user_message, temperature=None, *, batch=Fal
     config.validate(temperature)
     provider = config.spec.provider
     params = {"model": config.model}
-    if temperature is not None:
-        params["temperature"] = temperature
+    if temperature is not None and provider != "gemini":
+        params["temperature"] = temperature  # Gemini takes it inside `config` (below)
     if provider == "chatgpt":
         params.update(max_completion_tokens=config.max_tokens, reasoning_effort=config.effort,
                       prompt_cache_key=hashlib.sha256(prompt.encode()).hexdigest()[:32],
@@ -149,8 +149,10 @@ def request_payload(config, prompt, user_message, temperature=None, *, batch=Fal
             output_config["format"] = {"type": "json_schema", "schema": structured_schema}
         if output_config:
             params["output_config"] = output_config
-    else:
+    elif provider == "gemini":
         gen = {"max_output_tokens": config.max_tokens, "thinking_config": {"thinking_level": config.effort}}
+        if temperature is not None:
+            gen["temperature"] = temperature
         if style == "paper":
             params["contents"] = prompt + "\n\n" + user_message
         else:
@@ -159,6 +161,8 @@ def request_payload(config, prompt, user_message, temperature=None, *, batch=Fal
         if structured_schema is not None:
             gen.update(response_mime_type="application/json", response_schema=structured_schema)
         params["config"] = gen
+    else:
+        raise ValueError("Unsupported provider")
     if provider == "chatgpt" and structured_schema is not None:
         params["response_format"] = {"type": "json_schema",
                                      "json_schema": {"name": "labels", "schema": structured_schema, "strict": True}}

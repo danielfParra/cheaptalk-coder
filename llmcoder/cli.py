@@ -12,9 +12,11 @@ from llmcoder.agreement import agreement_table, write_agreement
 from llmcoder.batch import (BatchCollectError, BatchNotReadyError, BatchPendingError, collect_batch,
                             submit_batch)
 from llmcoder.catalog import MODELS, GenerationConfig
+from llmcoder.dataset import csv_columns
 from llmcoder.export import paper_layout
 from llmcoder.keys import KeyMissingError, get_key, set_key
 from llmcoder.parse import PAPER_ALIASES, PAPER_LABEL_KEYS
+from llmcoder.prices import PRICES
 from llmcoder.project import (init_project, load_project, load_project_dataset, load_project_sections,
                               save_project, scan_project)
 from llmcoder.prompt import STRATEGY_FOLDERS
@@ -24,6 +26,7 @@ from llmcoder.run import (RunLockedError, RunSpec, acquire_lock, effective_tempe
 
 PROVIDERS = ("claude", "chatgpt", "gemini")
 TEMP_CHOICES = "0, 0.1, 0.5, 1, 1.2"
+PAPER1 = "managerial_leadership_Jordi_Cooper"  # Code/ always sends this paper's `game` column
 _USER_ERRORS = (ValueError, FileNotFoundError, KeyMissingError, RunLockedError, BatchPendingError,
                 BatchNotReadyError, BatchCollectError)
 
@@ -66,7 +69,12 @@ def cmd_init(args) -> int:
         keys, aliases = PAPER_LABEL_KEYS[args.labels_from_paper], PAPER_ALIASES.get(args.labels_from_paper)
     else:
         keys, aliases = [k.strip() for k in args.labels.split(",") if k.strip()], None
-    path = init_project(Path(args.project_dir), Path(args.csv), args.message_col, args.game_col,
+    game_col = args.game_col
+    if args.labels_from_paper == PAPER1 and game_col is None and "game" in csv_columns(Path(args.csv)):
+        game_col = "game"  # as Code/ (line 703) does for paper 1
+        print("Using column 'game' as the game column, as the paper pipeline does for this paper "
+              "(pass --game-col to choose another).")
+    path = init_project(Path(args.project_dir), Path(args.csv), args.message_col, game_col,
                         args.keep_col or [], Path(args.prompts) if args.prompts else None, keys, aliases,
                         args.section_order)
     print(f"Project created: {path}\nNext: llmcoder pii {args.project_dir}")
@@ -109,6 +117,12 @@ def _pii_gate(project_dir: Path, cfg: dict, accept: bool) -> None:
 def cmd_run(args) -> int:
     if args.runs < 1:
         raise SystemExit("--runs must be at least 1.")
+    if args.cap is not None:  # refuse before anything is written or sent
+        if args.batch:
+            raise SystemExit("The cost cap is not supported for batch; batch is billed at 50% of the "
+                             "standard rate.")
+        if PRICES.get(args.model) is None:
+            raise SystemExit(f"--cap cannot be enforced: no price is known for model {args.model}.")
     project_dir = Path(args.project_dir).resolve()
     cfg = load_project(project_dir)
     _pii_gate(project_dir, cfg, args.accept_pii)
@@ -129,18 +143,25 @@ def cmd_run(args) -> int:
     for spec in specs:
         directory = run_dir(spec)
         spec_path = directory / "spec.json"
+        if not args.batch:
+            with acquire_lock(directory):  # RunLockedError (names run.lock) if a run is already live
+                pass
         save_spec(spec, spec_path)
         rid = run_id(spec)
         if args.batch:
+            write_manifest(spec, directory)
             for t in effective_temperatures(spec):
                 print(f"{rid} {spec.run_label}: batch {submit_batch(spec, t, client)} submitted "
                       f"(temperature {t if t is not None else 'default'}). Later: llmcoder collect")
         elif live is not None:
             with acquire_lock(directory):
                 write_manifest(spec, directory)
-                s = run_online(spec, live)
+                s = run_online(spec, live, directory=directory)
             print(f"{rid} {spec.run_label}: done {s.done}, failed {len(s.failed)}, "
                   f"est. cost ${s.est_cost_usd:.4f}")
+            if s.capped:
+                print(f"{rid} {spec.run_label}: stopped at the cost cap (${spec.cost_cap_usd}); rows left "
+                      "uncoded. Run again with a higher --cap to resume.")
         else:
             pid = start_background(spec_path, env={**os.environ, f"LLMCODER_KEY_{provider.upper()}": key})
             print(f"{rid} {spec.run_label}: started in background, PID {pid}. Check: llmcoder status "
@@ -167,8 +188,10 @@ def cmd_status(args) -> int:
         for m in _batch_metas(d):
             if m.get("status") != "collected":
                 print(f"  batch {m['batch_id']} ({m.get('status')}, temperature {m.get('temperature')})")
-        if (d / "worker_error.txt").exists():
-            print("  worker error:", (d / "worker_error.txt").read_text(encoding="utf-8"))
+        err = d / "worker_error.txt"
+        progress = d / "progress.json"
+        if err.exists() and (not progress.exists() or err.stat().st_mtime > progress.stat().st_mtime):
+            print("  worker error:", err.read_text(encoding="utf-8"))  # only if newer than the last progress
     return 0
 
 
@@ -180,7 +203,7 @@ def cmd_collect(args) -> int:
             spec = load_spec(d / "spec.json")
             client = sdk_client(m["provider"], get_key(m["provider"]))
             try:
-                s = collect_batch(spec, m["batch_id"], client)
+                s = collect_batch(spec, m["batch_id"], client, directory=d)
             except BatchNotReadyError as e:
                 print(f"{d.name}: {e}")
                 continue

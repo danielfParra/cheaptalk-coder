@@ -292,3 +292,145 @@ def test_worker_error_redacts_key(tmp_path, monkeypatch):
     text = (directory / "worker_error.txt").read_text()
     assert "SECRETVALUE123" not in text and "abc123" not in text and "TOKEN999" not in text
     assert "***" in text
+
+
+# ---- final-review fixes ----
+def _ready(env):
+    proj = init(env)
+    cli.main(["pii", str(proj)])
+    return proj
+
+
+def test_cap_refused_for_model_without_price(env, monkeypatch, capsys):
+    from llmcoder import prices
+    proj = _ready(env)
+    monkeypatch.delitem(prices.PRICES, "claude-haiku-5-5")
+    p = fake(monkeypatch, 3)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["run", str(proj), *RUN, "--cap", "1"])
+    assert "claude-haiku-5-5" in str(e.value) and "no price" in str(e.value)
+    assert not p.calls and not list(proj.glob("runs/*"))
+
+
+def test_cap_refused_with_batch(env, monkeypatch):
+    proj = _ready(env)
+    monkeypatch.setattr(cli, "submit_batch", lambda *a, **k: pytest.fail("must not submit"))
+    with pytest.raises(SystemExit) as e:
+        cli.main(["run", str(proj), "--model", "claude-haiku-5-5", "--strategy", "few-shot", "--batch",
+                  "--cap", "1"])
+    assert "cost cap is not supported for batch; batch is billed at 50% of the standard rate" in str(e.value)
+    assert not list(proj.glob("runs/*"))
+
+
+def test_run_stopped_at_cap_is_reported(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("LLMCODER_KEY_CLAUDE", "k")
+    csv = write_csv(tmp_path.parent / (tmp_path.name + "_many"), [f"mensaje {i}" for i in range(30)])
+    proj = tmp_path / "proj"
+    cli.main(["init", str(proj), "--csv", str(csv), "--message-col", "msg", "--prompts",
+              str(write_prompts(tmp_path / "p")), "--labels", "a,b"])
+    cli.main(["pii", str(proj)])
+    p = fake(monkeypatch, 30)
+    capsys.readouterr()
+    assert cli.main(["run", str(proj), *RUN, "--cap", "0.000000001"]) == 0
+    assert "stopped at the cost cap" in capsys.readouterr().out
+    assert 0 < len(p.calls) < 30
+    (res,) = result_files(proj)
+    assert json.loads((res.parent / "progress.json").read_text())["capped"] is True
+
+
+def test_init_paper1_defaults_game_column(env, capsys):
+    proj, csv, prompts = env
+    assert cli.main(["init", str(proj), "--csv", str(csv), "--message-col", "msg", "--prompts", str(prompts),
+                     "--labels-from-paper", PAPER]) == 0
+    assert load_project(proj)["game_col"] == "game"
+    assert "'game'" in capsys.readouterr().out
+
+
+def test_init_game_default_only_for_paper1_without_explicit_choice(env, tmp_path):
+    proj, csv, prompts = env
+    base = ["--csv", str(csv), "--message-col", "msg", "--prompts", str(prompts)]
+    cli.main(["init", str(tmp_path / "p1"), *base, "--labels", "a,b"])
+    assert load_project(tmp_path / "p1")["game_col"] is None
+    cli.main(["init", str(tmp_path / "p2"), *base, "--labels-from-paper", PAPER, "--game-col", "subj"])
+    assert load_project(tmp_path / "p2")["game_col"] == "subj"
+
+
+def test_second_background_run_refuses_while_locked(env, monkeypatch):
+    from llmcoder.run import acquire_lock
+    proj = _ready(env)
+    fake(monkeypatch, 3)
+    cli.main(["run", str(proj), *RUN])
+    (res,) = result_files(proj)
+    started = []
+    monkeypatch.setattr(cli, "start_background", lambda *a, **k: started.append(1) or 1)
+    with acquire_lock(res.parent):
+        with pytest.raises(SystemExit) as e:
+            cli.main(["run", str(proj), "--model", "claude-haiku-5-5", "--strategy", "few-shot"])
+    assert "run.lock" in str(e.value) and not started
+    assert cli.main(["run", str(proj), "--model", "claude-haiku-5-5", "--strategy", "few-shot"]) == 0
+    assert started == [1]
+
+
+def test_batch_run_writes_manifest_with_batch_mode(env, monkeypatch):
+    proj = _ready(env)
+    monkeypatch.setattr(cli, "sdk_client", lambda provider, key: "client")
+    monkeypatch.setattr(cli, "submit_batch", lambda spec, t, client: "batch_x")
+    assert cli.main(["run", str(proj), "--model", "claude-sonnet-4-6", "--strategy", "few-shot", "--batch",
+                     "--temp", "0"]) == 0
+    (manifest,) = proj.glob("runs/*/manifest.json")
+    assert json.loads(manifest.read_text(encoding="utf-8"))["data_flow"]["mode"] == "batch"
+
+
+def test_status_shows_worker_error_only_when_newer_than_progress(env, monkeypatch, capsys):
+    import os
+    proj = _ready(env)
+    fake(monkeypatch, 3)
+    cli.main(["run", str(proj), *RUN])
+    (res,) = result_files(proj)
+    d = res.parent
+    err, prog = d / "worker_error.txt", d / "progress.json"
+    err.write_text("RuntimeError: old failure", encoding="utf-8")
+    os.utime(err, (1_000_000, 1_000_000))  # long before the last progress
+    capsys.readouterr()
+    cli.main(["status", str(proj)])
+    assert "old failure" not in capsys.readouterr().out
+    err.write_text("RuntimeError: fresh failure", encoding="utf-8")
+    os.utime(err, (prog.stat().st_mtime + 100, prog.stat().st_mtime + 100))
+    cli.main(["status", str(proj)])
+    assert "fresh failure" in capsys.readouterr().out
+
+
+def test_collect_uses_the_directory_it_found_the_spec_in(env, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    proj = _ready(env)
+    fake(monkeypatch, 3)
+    cli.main(["run", str(proj), *RUN])
+    (res,) = result_files(proj)
+    batches = res.parent / "batches"
+    batches.mkdir()
+    (batches / "b-1.json").write_text(json.dumps({"batch_id": "b", "provider": "claude", "status": "pending",
+                                                  "temperature": None, "rowmap": {}}), encoding="utf-8")
+    seen = {}
+
+    def fake_collect(spec, batch_id, client, directory=None):
+        seen.update(directory=directory, project_dir=spec.project_dir)
+        return SimpleNamespace(done=0, failed={}, est_cost_usd=0.0)
+
+    monkeypatch.setattr(cli, "collect_batch", fake_collect)
+    monkeypatch.setattr(cli, "sdk_client", lambda provider, key: "client")
+    moved = tmp_path / "moved"
+    proj.rename(moved)
+    assert cli.main(["collect", str(moved)]) == 0
+    assert seen["directory"] == moved / "runs" / res.parent.name
+    assert seen["project_dir"] == moved.resolve()
+
+
+def test_pii_scan_handles_numeric_messages(tmp_path):
+    from llmcoder.project import scan_project
+    data = tmp_path.parent / (tmp_path.name + "_num")
+    data.mkdir()
+    (data / "n.csv").write_text("msg\n12345\n67890\n", encoding="utf-8")
+    proj = tmp_path / "proj"
+    cli.main(["init", str(proj), "--csv", str(data / "n.csv"), "--message-col", "msg", "--prompts",
+              str(write_prompts(tmp_path / "p")), "--labels", "a,b"])
+    assert isinstance(scan_project(proj), list)

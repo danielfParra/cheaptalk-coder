@@ -12,6 +12,18 @@ REPLACE_BACKOFF = 0.2  # 0.2+0.4+0.6+0.8 = 2 s total
 _sleep = time.sleep
 
 
+def replace_with_retry(tmp: Path, path: Path, locked_message: str) -> None:
+    """os.replace(tmp, path), retrying while another program (Excel, antivirus, a sync client) holds `path`."""
+    for attempt in range(REPLACE_TRIES):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError as e:
+            if attempt == REPLACE_TRIES - 1:
+                raise PermissionError(locked_message) from e
+            _sleep(REPLACE_BACKOFF * (attempt + 1))
+
+
 def result_filename(temperature: float | None, batch: bool) -> str:
     t = "default" if temperature is None else str(temperature)
     prefix = "results_line_batch" if batch else "results_line"
@@ -55,14 +67,5 @@ class ResultFile:
         tmp = self.path.with_suffix(".csv.tmp")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(tmp, index=False, encoding="utf-8")
-        for attempt in range(REPLACE_TRIES):
-            try:
-                os.replace(tmp, self.path)
-                return
-            except PermissionError as e:
-                if attempt == REPLACE_TRIES - 1:
-                    raise PermissionError(
-                        f"The results file {self.path} is locked. Close it in Excel or "
-                        "other programs and re-run; resume will pick up from here."
-                    ) from e
-                _sleep(REPLACE_BACKOFF * (attempt + 1))
+        replace_with_retry(tmp, self.path, f"The results file {self.path} is locked. Close it in Excel or "
+                           "other programs and re-run; resume will pick up from here.")

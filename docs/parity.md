@@ -15,8 +15,14 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
   `row_id`), and the paper folder layout `Results/{gpt,claude,gemini}/{project}/{strategy}/`.
 - Gemini request: `contents = prompt + "\n\n" + user_message`, no system instruction (Code/ lines 511-515).
 - Answer parsing: first `{` to last `}`, `literal_eval`, key normalization, missing keys filled with 0.
-- The exported files are read without error by `metrics_analysis.paper_evaluation` and
-  `llm_irr.load_temp_files` (copied verbatim into the test references).
+- `llm_irr.load_temp_files` (copied verbatim into the test references) reads the files that
+  `llmcoder export` writes in an end-to-end run, with one entry per temperature. `metrics_analysis.paper_evaluation`
+  is checked against a results file built in the test with the engine's columns (label keys, `original_message`,
+  `row_id`); it is not fed an exported file.
+- End to end for paper 1 (`test_end_to_end_paper1_matches_code`): prompt, per-row user messages (with the
+  `Game {game}` preamble), exported columns (the 16 keys, `original_message`, `row_id`) and the normalization of
+  an aliased key (`discuss_coordinte`) equal what Code/ produces.
+- Results are sorted by `row_id` (Code/ did this for GPT and Claude; Gemini was written in completion order).
 
 ## Deliberate differences (each with its reason)
 
@@ -53,6 +59,19 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
    run id.
 10. **Original CSV stays outside the project; only `row_id`, message and game are sent**, after a
     personal-data scan. Keys live in the OS keychain.
+
+## Paper re-runs
+
+- For paper re-runs, `init` without `--keep-col` so files match Code/'s columns. Keep columns stay in the export
+  when given, because the merge step needs them.
+- `init --labels-from-paper managerial_leadership_Jordi_Cooper` without `--game-col` uses the CSV's `game` column
+  when it has one (Code/ line 703 always sends it) and says so.
+- A NaN `game` gives no preamble (Code/ would send "Game nan"); the paper data has none.
+- Claude batch requests use a 1 h cache TTL (a batch can outlast the 5 min default).
+- `llm_irr` finds temperatures with `temp([\d.]+)`, so `results_line_tempdefault_modeuser.csv` (models without
+  temperature) is skipped by it.
+- The cost cap is online only: `--cap` is refused with `--batch` (batch is billed at 50% of the standard rate) and
+  for a model with no known price.
 
 ## Notes on the analysis scripts
 

@@ -36,6 +36,17 @@ def _read(path: Path) -> pd.DataFrame:
     raise last  # type: ignore[misc]
 
 
+def csv_columns(path: Path) -> list[str]:
+    """Column names of a CSV (same encodings as `load_dataset`), without loading the rows."""
+    last: Exception | None = None
+    for enc in ENCODINGS:
+        try:
+            return list(pd.read_csv(path, encoding=enc, nrows=0).columns)
+        except UnicodeDecodeError as e:
+            last = e
+    raise last  # type: ignore[misc]
+
+
 def _clean(v):
     return None if pd.isna(v) else v
 

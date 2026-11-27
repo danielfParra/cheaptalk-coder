@@ -130,11 +130,21 @@ class OpenAIProvider:
                           u.completion_tokens or 0, "stop", r.model or "")
 
 
-def gemini_completion(r) -> Completion:
-    """Text and usage of a Gemini response (online or from an inline batch result)."""
-    finish = str(r.candidates[0].finish_reason) if r.candidates else ""
+def check_gemini_finish(finish: str, block_reason=None) -> None:
+    """Accept only a finish reason ending in STOP; a blocked prompt or any other reason is fatal."""
+    if block_reason:
+        raise FatalError(f"The prompt was blocked (block_reason={block_reason}).")
     if finish.endswith("MAX_TOKENS"):
         raise FatalError(LIMIT_MSG)
+    if not finish.endswith("STOP"):
+        raise FatalError(f"No complete answer (finish_reason={finish or 'none'}).")
+
+
+def gemini_completion(r) -> Completion:
+    """Text and usage of a Gemini response (online or from an inline batch result)."""
+    block = getattr(getattr(r, "prompt_feedback", None), "block_reason", None)
+    finish = str(r.candidates[0].finish_reason) if r.candidates else ""
+    check_gemini_finish(finish, block)
     u = r.usage_metadata
     out = (u.candidates_token_count or 0) + (getattr(u, "thoughts_token_count", 0) or 0)
     return Completion(_need_text(r.text), u.prompt_token_count or 0, u.cached_content_token_count or 0,

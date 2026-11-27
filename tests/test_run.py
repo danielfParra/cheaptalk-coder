@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import replace
 
 import pandas as pd
@@ -65,10 +66,9 @@ def test_parse_failure_not_marked_done(tmp_path):
     s = run_online(spec, FakeProvider([ok(GOOD), ok("no dict here"), ok(GOOD)]))
     df = csv_rows(spec, "results_line_tempdefault_modeuser.csv")
     assert sorted(df.row_id.astype(int)) == [0, 2]
-    assert list(s.failed) == [1]
+    assert list(s.failed) == [(None, 1)]  # keyed by (temperature, row_id); this model has no temperature
     lines = [json.loads(x) for x in (run_dir(spec) / "errors.jsonl").read_text().splitlines()]
-    assert lines == [{"row_id": 1, "temperature": 0, "error": "no dict here"}] or \
-        lines[0]["row_id"] == 1
+    assert lines == [{"row_id": 1, "temperature": None, "batch": False, "error": "no dict here"}]
     fake = FakeProvider([ok(GOOD)])
     s2 = run_online(spec, fake)
     assert len(fake.calls) == 1 and not s2.failed
@@ -103,8 +103,7 @@ def test_429_storm_no_loss(tmp_path):
     sleeps = []
     prov = StormProvider()
     s = run_online(big, prov, sleep=sleeps.append, rand=lambda lo, hi: hi)
-    df = csv_rows(big, "results_line_temp0_modeuser.csv") if False else \
-        pd.read_csv(run_dir(big) / "results_line_tempdefault_modeuser.csv", dtype=str)
+    df = pd.read_csv(run_dir(big) / "results_line_tempdefault_modeuser.csv", dtype=str)
     assert len(df) == 40 and df.row_id.nunique() == 40
     assert s.done == 40 and not s.failed
     assert prov.successes == 40
@@ -139,21 +138,57 @@ def test_lock_refuses_second(tmp_path):
             with acquire_lock(tmp_path):
                 pass
         assert "run.lock" in str(e.value)
-    assert not (tmp_path / "run.lock").exists()
+        assert (tmp_path / "run.lock").read_text() == str(os.getpid())  # PID stays readable while held
+    with acquire_lock(tmp_path):  # holder gone: free again
+        pass
+
+
+def test_lock_released_when_block_raises(tmp_path):
+    with pytest.raises(KeyError):
+        with acquire_lock(tmp_path):
+            raise KeyError("boom")
     with acquire_lock(tmp_path):
         pass
 
 
-def _dead_pid():
-    p = subprocess.Popen([sys.executable, "-c", "pass"])
-    p.wait()
-    return p.pid
-
-
-def test_stale_lock_replaced(tmp_path):
-    (tmp_path / "run.lock").write_text(str(_dead_pid()))
+def test_leftover_lock_file_does_not_block(tmp_path):
+    (tmp_path / "run.lock").write_text("999999")  # a file with no holder, whatever it says
     with acquire_lock(tmp_path) as path:
         assert path.read_text() == str(os.getpid())
+    (tmp_path / "run.lock").write_text("")  # empty leftover
+    with acquire_lock(tmp_path):
+        pass
+
+
+def test_lock_held_by_another_process_dies_with_it(tmp_path):
+    ready = tmp_path / "ready"
+    code = ("import sys, time, pathlib\n"
+            "from llmcoder.run import acquire_lock\n"
+            "with acquire_lock(pathlib.Path(sys.argv[1])):\n"
+            "    pathlib.Path(sys.argv[2]).write_text('x')\n"
+            "    time.sleep(120)\n")
+    proc = subprocess.Popen([sys.executable, "-c", code, str(tmp_path), str(ready)])
+    try:
+        deadline = time.time() + 30
+        while not ready.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert ready.exists()
+        with pytest.raises(RunLockedError, match="run.lock"):
+            with acquire_lock(tmp_path):
+                pass
+        proc.kill()  # a crash: no cleanup runs, yet the lock must go with the process
+        proc.wait()
+        for _ in range(100):  # Windows frees a dead process's locks a moment after it exits
+            try:
+                with acquire_lock(tmp_path):
+                    break
+            except RunLockedError:
+                time.sleep(0.1)
+        else:
+            pytest.fail("lock still held after its process was killed")
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 def test_spec_json_has_no_key(tmp_path, monkeypatch):
@@ -234,3 +269,98 @@ def test_start_background_flags_and_key(tmp_path, monkeypatch):
         assert seen["kw"]["creationflags"] == subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         assert seen["kw"]["start_new_session"] is True
+
+
+# ---- cost cap ----
+def test_cost_cap_reports_capped(tmp_path):
+    spec = make_spec(tmp_path, n=10, temps=(0,), workers=1, cost_cap_usd=1.5e-4)
+    s = run_online(spec, FakeProvider([ok(GOOD)] * 10))
+    assert s.capped is True and s.done == 3
+    assert json.loads((run_dir(spec) / "progress.json").read_text())["capped"] is True
+
+
+def test_not_capped_when_cap_not_reached(tmp_path):
+    spec = make_spec(tmp_path, n=3, temps=(0,), workers=1, cost_cap_usd=100)
+    s = run_online(spec, FakeProvider([ok(GOOD)] * 3))
+    assert s.capped is False and s.done == 3
+    assert json.loads((run_dir(spec) / "progress.json").read_text())["capped"] is False
+
+
+def test_cap_reached_by_last_row_is_not_capped(tmp_path):
+    spec = make_spec(tmp_path, n=3, temps=(0,), workers=1, cost_cap_usd=1.5e-4)  # 3 rows cost 2.1e-4
+    s = run_online(spec, FakeProvider([ok(GOOD)] * 3))
+    assert s.done == 3 and s.capped is False
+
+
+def test_cap_without_known_price_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_mod, "PRICES", {})
+    spec = make_spec(tmp_path, n=2, temps=(0,), cost_cap_usd=1.0)
+    fake = FakeProvider([ok(GOOD)] * 2)
+    with pytest.raises(ValueError, match="no price"):
+        run_online(spec, fake)
+    assert not fake.calls
+
+
+# ---- failures are keyed by (temperature, row_id) ----
+def test_failed_counts_are_per_temperature(tmp_path):
+    spec = make_spec(tmp_path, n=3, generation=HAIKU, temps=(0, 1), workers=1)
+    answers = [ok(GOOD), ok("bad"), ok(GOOD), ok(GOOD), ok("bad"), ok("bad")]
+    s = run_online(spec, FakeProvider(answers))
+    assert set(s.failed) == {(0, 1), (1, 1), (1, 2)} and s.done == 3
+    prog = json.loads((run_dir(spec) / "progress.json").read_text())
+    assert prog["temperature"] == 1 and prog["failed"] == 2 and prog["done"] == 1  # this temperature only
+    lines = [json.loads(x) for x in (run_dir(spec) / "errors.jsonl").read_text().splitlines()]
+    assert [(e["temperature"], e["row_id"]) for e in lines] == [(0, 1), (1, 1), (1, 2)]
+
+
+# ---- run directory comes from where spec.json lives ----
+def test_load_spec_takes_project_dir_from_location_and_resume_works_after_move(tmp_path):
+    spec = make_spec(tmp_path, n=5, temps=(0,), workers=1)
+    old_dir = run_dir(spec)
+    save_spec(spec, old_dir / "spec.json")
+    first = run_online(replace(spec, workers=1), FakeProvider([ok(GOOD)] * 3 + [ok("bad")] * 2))
+    assert first.done == 3
+    (tmp_path / "proj").rename(tmp_path / "moved")
+    new_dir = tmp_path / "moved" / "runs" / old_dir.name
+    loaded = load_spec(new_dir / "spec.json")
+    assert loaded.project_dir == (tmp_path / "moved").resolve() and run_dir(loaded) == new_dir.resolve()
+    fake = FakeProvider([ok(GOOD)] * 2)
+    s = run_online(loaded, fake, directory=new_dir)
+    assert s.done == 2 and len(fake.calls) == 2
+    assert not (tmp_path / "proj").exists()  # nothing was recreated at the old location
+    assert len(pd.read_csv(new_dir / "results_line_tempdefault_modeuser.csv")) == 5
+
+
+def test_spec_outside_a_run_folder_keeps_stored_project_dir(tmp_path):
+    spec = make_spec(tmp_path)
+    save_spec(spec, tmp_path / "elsewhere.json")
+    assert load_spec(tmp_path / "elsewhere.json").project_dir == spec.project_dir
+
+
+def test_write_json_retries_when_file_locked(tmp_path, monkeypatch):
+    from llmcoder import results
+    real, calls = os.replace, []
+
+    def flaky(a, b):
+        calls.append(1)
+        if len(calls) < 3:
+            raise PermissionError("locked")
+        real(a, b)
+
+    monkeypatch.setattr(results.os, "replace", flaky)
+    monkeypatch.setattr(results, "_sleep", lambda s: None)
+    run_mod._write_json(tmp_path / "progress.json", {"done": 1})
+    assert len(calls) == 3 and json.loads((tmp_path / "progress.json").read_text()) == {"done": 1}
+    monkeypatch.setattr(results.os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError("locked")))
+    with pytest.raises(PermissionError, match="locked"):
+        run_mod._write_json(tmp_path / "progress.json", {"done": 2})
+
+
+def test_gemini_temperature_sent_inside_config_online(tmp_path, monkeypatch):
+    from llmcoder import catalog
+    monkeypatch.setitem(catalog.MODELS, "gemini-test-temp", catalog.ModelSpec("gemini", ("low",), "low", "always"))
+    gen = GenerationConfig("gemini-test-temp", "low", "", 4096)
+    spec = make_spec(tmp_path, n=2, generation=gen, temps=(0.5,), workers=1)
+    fake = FakeProvider([ok(GOOD)] * 2)
+    run_online(spec, fake)
+    assert all(c["config"]["temperature"] == 0.5 and "temperature" not in c for c in fake.calls)

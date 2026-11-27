@@ -11,7 +11,9 @@ from llmcoder.run import load_spec
 PROVIDER_FOLDERS = {"chatgpt": "gpt", "claude": "claude", "gemini": "gemini"}
 
 
-def _last_errors(run_dir: Path) -> dict[tuple, str]:
+def _last_errors(run_dir: Path, default_batch: bool = False) -> dict[tuple, str]:
+    """Last error per (batch, temperature, row_id). Lines written before the `batch` flag existed
+    take `default_batch` (the run's own mode)."""
     path = run_dir / "errors.jsonl"
     out: dict[tuple, str] = {}
     if path.exists():
@@ -19,7 +21,7 @@ def _last_errors(run_dir: Path) -> dict[tuple, str]:
             if line.strip():
                 e = json.loads(line)
                 if e.get("row_id") is not None:
-                    out[(e.get("temperature"), e["row_id"])] = e.get("error", "")
+                    out[(bool(e.get("batch", default_batch)), e.get("temperature"), e["row_id"])] = e.get("error", "")
     return out
 
 
@@ -29,24 +31,24 @@ def paper_layout(run_dir: Path, results_root: Path, provider_folder: str, projec
     dest_dir = (Path(results_root) / PROVIDER_FOLDERS.get(provider_folder, provider_folder)
                 / project_name / strategy_folder)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    errors = _last_errors(run_dir) if include_errors else {}
+    spec_path = run_dir / "spec.json"
+    default_batch = bool(json.loads(spec_path.read_text(encoding="utf-8")).get("batch")) if spec_path.exists() else False
+    errors = _last_errors(run_dir, default_batch) if include_errors else {}
     by_id, spec = {}, None
     if errors:
-        spec_path = run_dir / "spec.json"
         if not spec_path.exists():
             raise FileNotFoundError(f"{spec_path} is needed to export error rows (original messages).")
         spec = load_spec(spec_path)
         by_id = {r.row_id: r for r in spec.dataset.rows}
     names = {p.name for p in run_dir.glob("results_line*_modeuser.csv")}
     if spec is not None:  # a temperature whose every row failed has no result file yet
-        names |= {result_filename(t, batch=spec.batch) for t, _ in errors}
+        names |= {result_filename(t, batch=b) for b, t, _ in errors}
     out: list[Path] = []
     for name in sorted(names):
         src, dest = run_dir / name, dest_dir / name
-        batch = name.startswith("results_line_batch")
         done = {int(i) for i in pd.read_csv(src, usecols=["row_id"])["row_id"]} if src.exists() else set()
-        rows = [error_row(msg, by_id[row_id]) for (temp, row_id), msg in errors.items()
-                if row_id not in done and row_id in by_id and result_filename(temp, batch=batch) == name]
+        rows = [error_row(msg, by_id[row_id]) for (is_batch, temp, row_id), msg in errors.items()
+                if row_id not in done and row_id in by_id and result_filename(temp, batch=is_batch) == name]
         if src.exists() and not rows:
             shutil.copy2(src, dest)
         elif src.exists():

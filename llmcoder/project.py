@@ -74,7 +74,7 @@ def scan_project(project_dir: Path) -> list[PiiHit]:
     """Scan the texts that would be sent (message and game), and record the outcome in project.yaml."""
     cfg = load_project(project_dir)
     ds = load_project_dataset(cfg)
-    texts = {r.row_id: r.message if r.game is None else f"{r.message}\n{r.game}" for r in ds.rows}
+    texts = {r.row_id: str(r.message) if r.game is None else f"{r.message}\n{r.game}" for r in ds.rows}
     hits = scan(texts)
     cfg["pii"] = {"scanned": True, "hits": len(hits), "accepted": False}
     save_project(project_dir, cfg)

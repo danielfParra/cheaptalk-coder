@@ -27,7 +27,7 @@ from llmcoder.parse import ParseError, parse_answer
 from llmcoder.prices import PRICES
 from llmcoder.prompt import CODE_ORDER, MANUSCRIPT_ORDER, PromptSections, assemble_prompt, user_message
 from llmcoder.providers import FatalError, Provider, with_retry
-from llmcoder.results import ResultFile, make_row, result_filename
+from llmcoder.results import ResultFile, make_row, replace_with_retry, result_filename
 
 FLUSH_EVERY = 10
 ENDPOINTS = {
@@ -58,18 +58,19 @@ class RunSpec:
 @dataclass
 class RunSummary:
     done: int = 0
-    failed: dict[int, str] = field(default_factory=dict)
+    failed: dict[tuple, str] = field(default_factory=dict)  # (temperature, row_id) -> message
     input_tokens: int = 0
     cached_tokens: int = 0
     output_tokens: int = 0
     est_cost_usd: float = 0.0
+    capped: bool = False  # the run stopped early because the cost cap was reached
 
 
 class RunLockedError(RuntimeError):
     def __init__(self, path: Path):
         self.path = Path(path)
         super().__init__(f"This run is already in progress (lock file {self.path}). "
-                         "Wait for it to finish, or delete the lock file if that process is gone.")
+                         "Wait for it to finish; the lock is released when that process ends.")
 
 
 def assembled_prompt(spec: RunSpec) -> str:
@@ -137,20 +138,22 @@ def _structured_schema(spec: RunSpec):
 def _write_json(path: Path, data: dict) -> None:
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(data), encoding="utf-8")
-    os.replace(tmp, path)
+    replace_with_retry(tmp, path, f"The file {path} is locked. Close it in other programs and try again.")
 
 
-def append_error(directory: Path, row_id: int | None, temperature, message: str) -> None:
+def append_error(directory: Path, row_id: int | None, temperature, message: str, batch: bool = False) -> None:
     with open(Path(directory) / "errors.jsonl", "a", encoding="utf-8") as f:
-        f.write(json.dumps({"row_id": row_id, "temperature": temperature, "error": message},
+        f.write(json.dumps({"row_id": row_id, "temperature": temperature, "batch": batch, "error": message},
                            ensure_ascii=False) + "\n")
 
 
-def run_online(spec: RunSpec, provider: Provider, *, progress: Callable[[dict], None] | None = None,
+def run_online(spec: RunSpec, provider: Provider, *, directory: Path | None = None,
+               progress: Callable[[dict], None] | None = None,
                sleep=time.sleep, rand=random.uniform) -> RunSummary:
     """Code the missing rows for each temperature. All bookkeeping and file writes happen in this
-    (the calling) thread; pool threads only call the provider."""
-    directory = run_dir(spec)
+    (the calling) thread; pool threads only call the provider. `directory` is the run folder (the one
+    that holds spec.json); it defaults to `run_dir(spec)`."""
+    directory = Path(directory) if directory is not None else run_dir(spec)
     directory.mkdir(parents=True, exist_ok=True)
     prompt = assembled_prompt(spec)
     schema = _structured_schema(spec)
@@ -161,7 +164,8 @@ def run_online(spec: RunSpec, provider: Provider, *, progress: Callable[[dict], 
     if price is None:
         warnings.append(f"No price known for model {spec.generation.model}; cost estimate is 0.")
     cap = spec.cost_cap_usd
-    capped = False
+    if cap is not None and price is None:  # the cap could never trigger: refuse instead of spending freely
+        raise ValueError(f"Cannot enforce a cost cap: no price is known for model {spec.generation.model}.")
     workers = max(1, spec.workers)
     total = len(spec.dataset.rows)
 
@@ -174,7 +178,8 @@ def run_online(spec: RunSpec, provider: Provider, *, progress: Callable[[dict], 
 
         def report():
             data = {"temperature": temperature, "done": done_here, "total": total,
-                    "failed": len(summary.failed), "est_cost_usd": summary.est_cost_usd}
+                    "failed": sum(1 for t, _ in summary.failed if t == temperature),  # this temperature only
+                    "est_cost_usd": summary.est_cost_usd, "capped": summary.capped}
             if warnings:
                 data["warnings"] = warnings
             _write_json(directory / "progress.json", data)
@@ -194,7 +199,7 @@ def run_online(spec: RunSpec, provider: Provider, *, progress: Callable[[dict], 
             return with_retry(lambda: provider.complete(params), sleep=sleep, rand=rand)
 
         def log_error(row_id: int, message: str):
-            summary.failed[row_id] = message
+            summary.failed[(temperature, row_id)] = message
             append_error(directory, row_id, temperature, message)
 
         iterator = iter(todo)
@@ -203,12 +208,12 @@ def run_online(spec: RunSpec, provider: Provider, *, progress: Callable[[dict], 
         try:
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 while True:
-                    while len(inflight) < workers and not capped:
-                        if cap is not None and summary.est_cost_usd >= cap:
-                            capped = True
-                            break
+                    while len(inflight) < workers and not summary.capped:
                         row = next(iterator, None)
                         if row is None:
+                            break
+                        if cap is not None and summary.est_cost_usd >= cap:
+                            summary.capped = True
                             break
                         inflight[pool.submit(call, row)] = row
                     if not inflight:
@@ -224,7 +229,7 @@ def run_online(spec: RunSpec, provider: Provider, *, progress: Callable[[dict], 
                         summary.input_tokens += comp.input_tokens
                         summary.cached_tokens += comp.cached_tokens
                         summary.output_tokens += comp.output_tokens
-                        if price:  # cached tokens priced at the input rate (conservative)
+                        if price is not None:  # cached tokens priced at the input rate (conservative)
                             summary.est_cost_usd += (comp.input_tokens * price[0]
                                                      + comp.output_tokens * price[1]) / 1e6
                         try:
@@ -232,7 +237,6 @@ def run_online(spec: RunSpec, provider: Provider, *, progress: Callable[[dict], 
                         except ParseError as e:
                             log_error(row.row_id, e.snippet)
                             continue
-                        summary.failed.pop(row.row_id, None)
                         pending_rows.append(make_row(labels, row, keep))
                         summary.done += 1
                         done_here += 1
@@ -241,68 +245,64 @@ def run_online(spec: RunSpec, provider: Provider, *, progress: Callable[[dict], 
                             flush()
         finally:
             flush()
-        if capped:
+        if summary.capped:
             break
     return summary
 
 
-def _pid_alive(pid: int) -> bool:
+_LOCK_OFFSET = 1 << 20  # Windows locks are mandatory: lock a byte far past the PID text so it stays readable
+
+
+def _lock_fd(fd: int) -> None:
+    """Take an exclusive, non-blocking OS lock on the open file; raises OSError if another handle holds it."""
     if sys.platform == "win32":
-        import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.windll.kernel32
-        k32.OpenProcess.restype = wintypes.HANDLE
-        handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-        if not handle:
-            return False
-        try:
-            code = wintypes.DWORD()
-            if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return False
-            return code.value == 259  # STILL_ACTIVE
-        finally:
-            k32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+        import msvcrt
+        os.lseek(fd, _LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_fd(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+        os.lseek(fd, _LOCK_OFFSET, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 @contextmanager
 def acquire_lock(directory: Path):
+    """Hold an OS lock on `run.lock` for the whole `with` block. The lock dies with the handle or the
+    process, so a crashed run never leaves a stale lock. The PID written inside is for display only.
+    The file itself is left in place on exit (deleting it would reopen a race)."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "run.lock"
-    for _ in range(3):
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                pid = int(path.read_text().strip())
-            except (OSError, ValueError):
-                pid = 0
-            if pid and _pid_alive(pid):
-                raise RunLockedError(path) from None
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
-            continue
-        with os.fdopen(fd, "w") as f:
-            f.write(str(os.getpid()))
-        break
-    else:
-        raise RunLockedError(path)
     try:
-        yield path
-    finally:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)  # no O_TRUNC
+    except OSError:
+        raise RunLockedError(path) from None
+    try:
         try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
+            _lock_fd(fd)
+        except OSError:
+            raise RunLockedError(path) from None
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
+        try:
+            yield path
+        finally:
+            try:
+                _unlock_fd(fd)
+            except OSError:
+                pass
+    finally:
+        os.close(fd)
 
 
 def save_spec(spec: RunSpec, path: Path) -> None:
@@ -330,14 +330,20 @@ def save_spec(spec: RunSpec, path: Path) -> None:
 
 
 def load_spec(path: Path) -> RunSpec:
+    """Read spec.json. `project_dir` comes from where the file lives (project/runs/<id>/spec.json), not
+    from the stored absolute path, so a moved project folder keeps working."""
     d = json.loads(Path(path).read_text(encoding="utf-8"))
+    project_dir = Path(d["project_dir"])
+    resolved = Path(path).resolve()
+    if resolved.parent.parent.name == "runs":
+        project_dir = resolved.parent.parent.parent
     ref = d["dataset"]
     ds = load_dataset(Path(ref["source_path"]), ref["message_col"], ref["game_col"], ref["keep_cols"])
     if ds.source_sha256 != ref["source_sha256"]:
         raise ValueError(f"The dataset {ref['source_path']} changed since this run was set up "
                          "(SHA-256 differs). Start a new run for the new data.")
     return RunSpec(
-        project_dir=Path(d["project_dir"]), dataset=ds, sections=PromptSections(**d["sections"]),
+        project_dir=project_dir, dataset=ds, sections=PromptSections(**d["sections"]),
         strategy=d["strategy"], label_keys=d["label_keys"], generation=GenerationConfig(**d["generation"]),
         temperatures=d["temperatures"], run_label=d["run_label"], batch=d["batch"],
         structured=d["structured"], workers=d["workers"], cost_cap_usd=d["cost_cap_usd"],

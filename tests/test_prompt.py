@@ -51,3 +51,19 @@ def test_case_insensitive_cot_file(tmp_path):
     s = load_prompt_dir(tmp_path)
     assert s.zero_shot_cot == "<0ShotCoT.txt>"
     assert s.few_shot == ""
+
+
+@pytest.mark.parametrize("strategy,filename,field", [("few-shot", "fewShot.txt", "few_shot"),
+                                                     ("zero-shot-cot", "0shotCoT.txt", "zero_shot_cot"),
+                                                     ("few-shot-cot", "few-shotCoT.txt", "few_shot_cot")])
+def test_strategy_file_missing_or_empty_raises(tmp_path, strategy, filename, field):
+    _write(tmp_path, REQ)
+    missing = load_prompt_dir(tmp_path)  # strategy file absent
+    with pytest.raises(ValueError, match=filename):
+        assemble_prompt(missing, strategy)
+    (tmp_path / filename).write_text("  \n", encoding="utf-8")  # present but blank
+    with pytest.raises(ValueError, match="missing or empty"):
+        assemble_prompt(load_prompt_dir(tmp_path), strategy)
+    (tmp_path / filename).write_text("EXTRA", encoding="utf-8")
+    assert assemble_prompt(load_prompt_dir(tmp_path), strategy).endswith("\nEXTRA")
+    assemble_prompt(missing, "zero-shot")  # zero-shot needs no strategy file

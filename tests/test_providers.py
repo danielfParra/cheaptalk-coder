@@ -144,3 +144,23 @@ def test_make_provider_caches_clients_and_hides_key():
     assert providers.make_provider("gemini", "k").client is not None
     with pytest.raises(ValueError):
         providers.make_provider("nope", "k")
+
+
+@pytest.mark.parametrize("finish", ["FinishReason.SAFETY", "RECITATION", "FinishReason.OTHER", "None", ""])
+def test_gemini_non_stop_finish_is_fatal(finish):
+    with pytest.raises(FatalError, match="No complete answer"):
+        _gemini(finish).complete({})
+
+
+@pytest.mark.parametrize("finish", ["STOP", "FinishReason.STOP"])
+def test_gemini_stop_finish_accepted(finish):
+    assert _gemini(finish).complete({}).text == "ok"
+
+
+def test_gemini_block_reason_is_fatal():
+    resp = NS(text="", model_version="m", candidates=None, prompt_feedback=NS(block_reason="PROHIBITED_CONTENT"),
+              usage_metadata=NS(prompt_token_count=1, cached_content_token_count=0, candidates_token_count=0,
+                                thoughts_token_count=0))
+    provider = GeminiProvider(NS(models=NS(generate_content=lambda **p: resp)))
+    with pytest.raises(FatalError, match="block_reason=PROHIBITED_CONTENT"):
+        provider.complete({})

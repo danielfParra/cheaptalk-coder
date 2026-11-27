@@ -77,6 +77,59 @@ def test_end_to_end_trust_promises(tmp_path, monkeypatch):
     assert all(list(t.index) == list(range(len(df))) for t in temps.values())
 
 
+PAPER1 = "managerial_leadership_Jordi_Cooper"
+
+
+def test_end_to_end_paper1_matches_code(tmp_path, monkeypatch, capsys):
+    analysis = Path(ANALYSIS)
+    data = analysis / "Data" / PAPER1
+    prompts = analysis / "prompts" / (PAPER1 + "_v2")
+    guarded = [analysis / "Data", analysis / "prompts", analysis / "Code"]
+    before = _newest_mtime(*guarded)
+
+    # First rows of the paper's classify.csv (a copy outside the project: init refuses CSVs inside it).
+    raw = pd.read_csv(data / "classify.csv").head(25)
+    src = tmp_path / "source" / "classify.csv"
+    src.parent.mkdir()
+    raw.to_csv(src, index=False, encoding="utf-8")
+    df = pd.read_csv(src).dropna(subset=["message"]).reset_index(drop=True)  # Code/ line 700
+    assert 15 <= len(df) and df["game"].notna().all()  # the paper data has no NaN game
+
+    project = tmp_path / "proj"
+    # No --game-col and no --keep-col: init defaults to the 'game' column, as Code/ line 703 does.
+    assert cli.main(["init", str(project), "--csv", str(src), "--message-col", "message", "--prompts",
+                     str(prompts), "--labels-from-paper", PAPER1]) == 0
+    assert "'game'" in capsys.readouterr().out
+    assert cli.main(["pii", str(project)]) == 0
+    set_key("claude", "not-a-real-key")
+    answer = str({**{k: 0 for k in ref.EXPECTED_LABEL_KEYS if k != "discuss_coordinate"},
+                  "discuss_coordinte": 1})  # a legacy typo that parse_llm_dict normalizes
+    fake = FakeProvider([ok(answer) for _ in range(len(df))])
+    monkeypatch.setattr(cli, "make_provider", lambda provider, key: fake)
+    assert cli.main(["run", str(project), "--model", "claude-sonnet-4-6", "--strategy", "few-shot",
+                     "--temp", "0", "--foreground", "--accept-pii"]) == 0
+    assert len(fake.calls) == len(df)
+
+    (run,) = [p.name for p in (project / "runs").iterdir()]
+    results = tmp_path / "Results"
+    assert cli.main(["export", str(project), "--run", run, "--paper-layout", str(results),
+                     "--project-name", PAPER1]) == 0
+    exported = results / "claude" / PAPER1 / "fewshot" / "results_line_temp0_modeuser.csv"
+    out = pd.read_csv(exported)
+    assert list(out.columns) == [*ref.EXPECTED_LABEL_KEYS, "original_message", "row_id"]
+    assert list(out["row_id"]) == list(range(len(df))) and list(out["original_message"]) == list(df["message"])
+    assert (out["discuss_coordinate"] == 1).all() and "discuss_coordinte" not in out.columns  # alias normalized
+    assert (out["any_suggestion"] == 0).all()
+
+    expected_prompt = ref.prompt_for(prompts, "few-shot")
+    assert {c["system"][0]["text"] for c in fake.calls} == {expected_prompt}
+    expected_users = sorted(ref.build_classification_user_message(r["message"], r["game"]) for _, r in df.iterrows())
+    assert any("The actual game being played this period is: Game " in u for u in expected_users)
+    assert sorted(c["messages"][0]["content"] for c in fake.calls) == expected_users
+    assert {c["temperature"] for c in fake.calls} == {0}
+    assert _newest_mtime(*guarded) == before  # nothing under ANALYSIS was written
+
+
 PROMPT, USER = "SYSTEM PROMPT", "USER MESSAGE"
 
 
@@ -123,7 +176,7 @@ def test_metrics_analysis_reads_export(tmp_path, monkeypatch):
     analysis = Path(ANALYSIS)
     code_dir = analysis / "Code"
     data, prompts = _paths()
-    guarded = [analysis / "Results", analysis / "IRR_analysis"]
+    guarded = [analysis / "Results", analysis / "IRR_analysis", analysis / "Data", analysis / "Code"]
     before = _newest_mtime(*guarded)
 
     monkeypatch.setenv("MPLBACKEND", "Agg")

@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,8 +18,8 @@ from llmcoder.catalog import request_payload
 from llmcoder.parse import ParseError, parse_answer
 from llmcoder.prices import PRICES
 from llmcoder.prompt import user_message
-from llmcoder.providers import (Completion, FatalError, LIMIT_MSG, claude_completion, gemini_completion,
-                                _need_text)
+from llmcoder.providers import (Completion, FatalError, check_gemini_finish, claude_completion,
+                                gemini_completion, _need_text)
 from llmcoder.results import ResultFile, make_row, result_filename
 from llmcoder.run import (RunSpec, RunSummary, _structured_schema, _write_json, append_error, assembled_prompt,
                           effective_temperatures, run_dir)
@@ -88,8 +89,8 @@ def _same_temperature(a, b) -> bool:
 
 
 # ---------------------------------------------------------------- submit
-def submit_batch(spec: RunSpec, temperature, client) -> str:
-    directory = run_dir(spec)
+def submit_batch(spec: RunSpec, temperature, client, directory: Path | None = None) -> str:
+    directory = Path(directory) if directory is not None else run_dir(spec)
     directory.mkdir(parents=True, exist_ok=True)
     temperature = temperature if spec.generation.allows_temperature else None
     for path in _batches_dir(directory).glob("*.json"):
@@ -147,9 +148,21 @@ def submit_batch(spec: RunSpec, temperature, client) -> str:
     else:
         raise ValueError(f"Unknown provider: {provider}")
 
-    _save_meta(directory, {"batch_id": batch_id, "provider": provider, "temperature": temperature,
-                           "rowmap": rowmap, "mode": mode, "status": "pending",
-                           "submitted_utc": datetime.now(timezone.utc).isoformat()})
+    try:
+        _save_meta(directory, {"batch_id": batch_id, "provider": provider, "temperature": temperature,
+                               "rowmap": rowmap, "mode": mode, "status": "pending",
+                               "submitted_utc": datetime.now(timezone.utc).isoformat()})
+    except Exception:
+        # The provider already accepted (and will bill) this batch: never lose its id.
+        print(f"WARNING: batch {batch_id} was submitted but could not be recorded in {directory}. "
+              "Keep this id to collect it.", file=sys.stderr)
+        try:
+            _batches_dir(directory).mkdir(parents=True, exist_ok=True)
+            (_batches_dir(directory) / f"UNSAVED_{_safe_name(batch_id)}.txt").write_text(
+                f"{batch_id}\n", encoding="utf-8")
+        except OSError:
+            pass
+        raise
     return batch_id
 
 
@@ -217,8 +230,7 @@ def _gemini_dict_completion(resp: dict) -> Completion:
     """A response line of a Gemini batch output file (REST JSON, camelCase)."""
     cands = resp.get("candidates") or []
     finish = str(cands[0].get("finishReason", "")) if cands else ""
-    if finish.endswith("MAX_TOKENS"):
-        raise FatalError(LIMIT_MSG)
+    check_gemini_finish(finish, (resp.get("promptFeedback") or {}).get("blockReason"))
     parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
     text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
     u = resp.get("usageMetadata") or {}
@@ -272,11 +284,23 @@ def _gemini_results(client, meta, raw):
     dest = raw.dest
     if meta.get("mode") == "inline":
         items = list(getattr(dest, "inlined_responses", None) or [])
+        # All validation happens before the first yield, so a refusal leaves no partial writes.
+        ended = getattr(raw.state, "name", str(raw.state)) in ("JOB_STATE_SUCCEEDED", "JOB_STATE_PARTIALLY_SUCCEEDED")
+        if not items:
+            if ended:
+                raise BatchCollectError(
+                    f"Gemini reported batch {meta['batch_id']} as finished but returned no inline results. "
+                    "Nothing was written; the batch is not marked collected.")
+            return  # failed or expired job: collect_batch reports every row as missing
         keys = [(getattr(it, "metadata", None) or {}).get("key") for it in items]
-        if all(keys):
+        if any(keys):
+            if not all(keys):
+                raise BatchCollectError(
+                    f"Gemini returned keys for only some of its {len(items)} inline results, so the rest "
+                    "cannot be matched to rows. Nothing was written; the batch is not marked collected.")
             ids = keys
         elif len(items) == len(meta["rowmap"]):
-            ids = list(meta["rowmap"])  # no keys returned: request order, only when counts match
+            ids = list(meta["rowmap"])  # no keys at all: request order, only when the counts match
         else:
             raise BatchCollectError(
                 f"Gemini returned {len(items)} inline results for {len(meta['rowmap'])} requests and no keys, "
@@ -300,8 +324,8 @@ def _gemini_results(client, meta, raw):
 _RESULTS = {"claude": _claude_results, "chatgpt": _openai_results, "gemini": _gemini_results}
 
 
-def collect_batch(spec: RunSpec, batch_id: str, client) -> RunSummary:
-    directory = run_dir(spec)
+def collect_batch(spec: RunSpec, batch_id: str, client, directory: Path | None = None) -> RunSummary:
+    directory = Path(directory) if directory is not None else run_dir(spec)
     meta = _load_meta(directory, batch_id)
     if meta["status"] == "collected":
         return RunSummary()  # collecting twice adds nothing: no tokens, cost or error lines
@@ -323,8 +347,8 @@ def collect_batch(spec: RunSpec, batch_id: str, client) -> RunSummary:
 
     def fail(row_id, message):
         if row_id is not None:
-            summary.failed[row_id] = message
-        append_error(directory, row_id, temperature, message)
+            summary.failed[(temperature, row_id)] = message
+        append_error(directory, row_id, temperature, message, batch=True)
 
     has_output = getattr(raw, "output_file_id", None) or getattr(raw, "error_file_id", None)
     if status != "failed" or has_output or meta["provider"] != "chatgpt":
@@ -347,7 +371,7 @@ def collect_batch(spec: RunSpec, batch_id: str, client) -> RunSummary:
             summary.input_tokens += comp.input_tokens
             summary.cached_tokens += comp.cached_tokens
             summary.output_tokens += comp.output_tokens
-            if price:  # cached tokens at the input rate (as online), times the batch discount
+            if price is not None:  # cached tokens at the input rate (as online), times the batch discount
                 summary.est_cost_usd += BATCH_DISCOUNT * (comp.input_tokens * price[0]
                                                           + comp.output_tokens * price[1]) / 1e6
             try:

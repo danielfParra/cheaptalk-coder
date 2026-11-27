@@ -2,6 +2,7 @@ import json
 import re
 from types import SimpleNamespace as NS
 
+import pandas as pd
 import pytest
 
 from llmcoder import batch as batch_mod
@@ -92,6 +93,11 @@ def gemini_resp(text=GOOD):
                thoughts_token_count=0)
     r = NS(candidates=[NS(finish_reason="STOP")], usage_metadata=usage, text=text, model_version="g")
     return NS(response=r, error=None)
+
+
+def failed_ids(summary):
+    """Row ids of a summary's failures (its keys are (temperature, row_id))."""
+    return {row_id for _, row_id in summary.failed}
 
 
 def batch_files(spec):
@@ -210,7 +216,7 @@ def test_collect_maps_out_of_order_results(tmp_path):
                   NS(custom_id="t1_r1", result=NS(type="errored", error=NS(type="x"))),
                   claude_ok("t1_r3", stop="max_tokens")]
     s = collect_batch(spec, bid, c)
-    assert s.done == 2 and set(s.failed) == {1, 2, 3}
+    assert s.done == 2 and failed_ids(s) == {1, 2, 3}
     df = csv_rows(spec, "results_line_batch_temp1_modeuser.csv")
     assert list(df.columns) == ["a", "b", "original_message", "row_id", "k"]
     rows = {int(r.row_id): r for r in df.itertuples()}
@@ -253,7 +259,7 @@ def test_collect_gemini_inline_and_file(tmp_path, monkeypatch):
                            gemini_resp(), gemini_resp()], state="JOB_STATE_SUCCEEDED")
     bid = submit_batch(spec, None, c)
     s = collect_batch(spec, bid, c)
-    assert s.done == 4 and set(s.failed) == {1}
+    assert s.done == 4 and failed_ids(s) == {1}
     # file mode: results keyed by custom_id, missing rows are reported
     monkeypatch.setattr(batch_mod, "GEMINI_INLINE_MAX_BYTES", 10)
     spec2 = make_spec(tmp_path, generation=GEMINI, temps=(0,), batch=True, run_label="run-2")
@@ -263,7 +269,7 @@ def test_collect_gemini_inline_and_file(tmp_path, monkeypatch):
     c2 = FakeGemini(file_text=text, state="JOB_STATE_SUCCEEDED")
     bid2 = submit_batch(spec2, None, c2)
     s2 = collect_batch(spec2, bid2, c2)
-    assert s2.done == 2 and s2.input_tokens == 14 and set(s2.failed) == {1, 3, 4}
+    assert s2.done == 2 and s2.input_tokens == 14 and failed_ids(s2) == {1, 3, 4}
 
 
 def test_collect_twice_with_failures_adds_nothing(tmp_path):
@@ -273,7 +279,7 @@ def test_collect_twice_with_failures_adds_nothing(tmp_path):
     c.status = "ended"
     c._results = [claude_ok("t1_r0"), claude_ok("t1_r1", "not a dict")]
     s1 = collect_batch(spec, bid, c)
-    assert s1.done == 1 and set(s1.failed) == {1, 2, 3, 4} and s1.input_tokens == 200
+    assert s1.done == 1 and failed_ids(s1) == {1, 2, 3, 4} and s1.input_tokens == 200
     err_path = run_dir(spec) / "errors.jsonl"
     lines = err_path.read_text(encoding="utf-8").splitlines()
     s2 = collect_batch(spec, bid, c)
@@ -299,7 +305,7 @@ def test_collect_openai_partial_output_with_error_file(tmp_path, status):
     c.files_text["err1"] = json.dumps({"custom_id": "tdefault_r1", "response": {"status_code": 500, "body": {}},
                                        "error": {"code": "batch_expired"}}) + "\n"
     s = collect_batch(spec, bid, c)
-    assert s.done == 2 and set(s.failed) == {1, 3, 4}
+    assert s.done == 2 and failed_ids(s) == {1, 3, 4}
     df = csv_rows(spec, "results_line_batch_tempdefault_modeuser.csv")
     assert sorted(df.row_id.astype(int)) == [0, 2]
     errs = [json.loads(x) for x in (run_dir(spec) / "errors.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -341,3 +347,158 @@ def test_meta_files_collision_free_and_not_overwritten(tmp_path):
     path.write_text(json.dumps({"batch_id": "other", "status": "pending"}), encoding="utf-8")
     with pytest.raises(RuntimeError, match="different batch id"):
         batch_mod._save_meta(d, {"batch_id": a, "status": "ended"})
+
+# ---- Gemini inline attribution (item 1) ----
+def _inline_collect(tmp_path, items, state="JOB_STATE_SUCCEEDED"):
+    spec = make_spec(tmp_path, generation=GEMINI, temps=(0,), batch=True)
+    c = FakeGemini(inline=items, state=state)
+    bid = submit_batch(spec, None, c)
+    return spec, c, bid
+
+
+def _assert_nothing_written(spec):
+    d = run_dir(spec)
+    assert not (d / "results_line_batch_tempdefault_modeuser.csv").exists()
+    assert not (d / "errors.jsonl").exists()
+    assert read_meta(spec)["status"] == "ended"  # never marked collected after a raise
+
+
+def test_gemini_inline_empty_list_raises(tmp_path):
+    spec, c, bid = _inline_collect(tmp_path, [])
+    with pytest.raises(batch_mod.BatchCollectError, match="no inline results"):
+        collect_batch(spec, bid, c)
+    _assert_nothing_written(spec)
+
+
+def test_gemini_inline_partial_keys_raises(tmp_path):
+    items = [NS(response=gemini_resp().response, error=None, metadata={"key": f"tdefault_r{i}"} if i < 3 else None)
+             for i in range(5)]
+    spec, c, bid = _inline_collect(tmp_path, items)
+    with pytest.raises(batch_mod.BatchCollectError, match="only some"):
+        collect_batch(spec, bid, c)
+    _assert_nothing_written(spec)
+
+
+def test_gemini_inline_no_keys_equal_counts_matches_by_position(tmp_path):
+    items = [gemini_resp('{"a": %d, "b": 0}' % i) for i in range(5)]
+    spec, c, bid = _inline_collect(tmp_path, items)
+    s = collect_batch(spec, bid, c)
+    df = csv_rows(spec, "results_line_batch_tempdefault_modeuser.csv")
+    assert s.done == 5 and {int(r.row_id): r.a for r in df.itertuples()} == {i: str(i) for i in range(5)}
+    assert read_meta(spec)["status"] == "collected"
+
+
+def test_gemini_failed_job_with_no_results_marks_rows_failed_and_resubmittable(tmp_path):
+    spec, c, bid = _inline_collect(tmp_path, [], state="JOB_STATE_FAILED")
+    s = collect_batch(spec, bid, c)  # a dead job is not a collect error: its rows just failed
+    assert s.done == 0 and failed_ids(s) == set(range(5))
+    assert read_meta(spec)["status"] == "collected"
+
+
+# ---- run directory (item 7) ----
+def test_submit_and_collect_use_explicit_directory_after_project_move(tmp_path):
+    from llmcoder.run import load_spec, save_spec
+    spec = make_spec(tmp_path, generation=HAIKU, temps=(1,), batch=True)
+    save_spec(spec, run_dir(spec) / "spec.json")
+    c = FakeClaude()
+    bid = submit_batch(spec, 1, c)
+    (tmp_path / "proj").rename(tmp_path / "moved")
+    new_dir = tmp_path / "moved" / "runs" / run_dir(spec).name
+    loaded = load_spec(new_dir / "spec.json")
+    c.status = "ended"
+    c._results = [claude_ok(f"t1_r{i}") for i in range(5)]
+    s = collect_batch(loaded, bid, c, directory=new_dir)
+    assert s.done == 5 and not (tmp_path / "proj").exists()
+    assert len(pd.read_csv(new_dir / "results_line_batch_temp1_modeuser.csv")) == 5
+    c2 = FakeClaude()
+    other = tmp_path / "elsewhere"
+    submit_batch(loaded, 1, c2, directory=other)
+    assert list((other / "batches").glob("*.json"))
+
+
+# ---- batch tracking (item 8) ----
+def test_unsaved_batch_id_is_not_lost(tmp_path, monkeypatch, capsys):
+    spec = make_spec(tmp_path, generation=GEMINI, temps=(0,), batch=True)
+    c = FakeGemini()
+
+    def boom(directory, meta):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(batch_mod, "_save_meta", boom)
+    with pytest.raises(OSError, match="disk full"):
+        submit_batch(spec, None, c)
+    assert "batches/abc/def" in capsys.readouterr().err
+    (note,) = (run_dir(spec) / "batches").glob("UNSAVED_*.txt")
+    assert note.read_text(encoding="utf-8").strip() == "batches/abc/def" and "/" not in note.name
+
+
+# ---- Gemini finish reasons (item 9) ----
+def _gemini_item(finish, text=GOOD, block=None):
+    item = gemini_resp(text)
+    item.response.candidates = [NS(finish_reason=finish)]
+    item.response.prompt_feedback = NS(block_reason=block) if block else None
+    return item
+
+
+@pytest.mark.parametrize("finish,msg", [("FinishReason.SAFETY", "finish_reason=FinishReason.SAFETY"),
+                                        ("RECITATION", "finish_reason=RECITATION"),
+                                        ("FinishReason.MAX_TOKENS", "limit")])
+def test_gemini_inline_non_stop_finish_fails_row(tmp_path, finish, msg):
+    items = [_gemini_item("FinishReason.STOP") if i else _gemini_item(finish) for i in range(5)]
+    spec, c, bid = _inline_collect(tmp_path, items)
+    s = collect_batch(spec, bid, c)
+    assert s.done == 4 and failed_ids(s) == {0}
+    assert msg in s.failed[(None, 0)]
+
+
+def test_gemini_inline_block_reason_fails_row(tmp_path):
+    items = [_gemini_item("STOP", block="PROHIBITED_CONTENT")] + [_gemini_item("STOP")] * 4
+    spec, c, bid = _inline_collect(tmp_path, items)
+    s = collect_batch(spec, bid, c)
+    assert s.done == 4 and "block_reason=PROHIBITED_CONTENT" in s.failed[(None, 0)]
+
+
+def test_gemini_file_non_stop_finish_and_block_fail_rows(tmp_path, monkeypatch):
+    monkeypatch.setattr(batch_mod, "GEMINI_INLINE_MAX_BYTES", 10)
+    spec = make_spec(tmp_path, generation=GEMINI, temps=(0,), batch=True)
+
+    def resp(finish, block=None):
+        r = {"candidates": [{"content": {"parts": [{"text": GOOD}]}, "finishReason": finish}],
+             "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3}}
+        if block:
+            r["promptFeedback"] = {"blockReason": block}
+        return r
+
+    lines = [{"key": "tdefault_r0", "response": resp("STOP")}, {"key": "tdefault_r1", "response": resp("SAFETY")},
+             {"key": "tdefault_r2", "response": resp("STOP", "SAFETY")},
+             {"key": "tdefault_r3", "response": resp("MAX_TOKENS")}, {"key": "tdefault_r4", "response": resp("STOP")}]
+    c = FakeGemini(file_text="\n".join(json.dumps(x) for x in lines) + "\n", state="JOB_STATE_SUCCEEDED")
+    bid = submit_batch(spec, None, c)
+    s = collect_batch(spec, bid, c)
+    assert s.done == 2 and failed_ids(s) == {1, 2, 3}
+    assert "finish_reason=SAFETY" in s.failed[(None, 1)] and "block_reason=SAFETY" in s.failed[(None, 2)]
+    assert "limit" in s.failed[(None, 3)]
+    errs = [json.loads(x) for x in (run_dir(spec) / "errors.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert all(e["batch"] is True for e in errs)
+
+
+# ---- Gemini temperature inside config (item 3) ----
+def _gemini_always(monkeypatch):
+    from llmcoder import catalog
+    monkeypatch.setitem(catalog.MODELS, "gemini-test-temp", catalog.ModelSpec("gemini", ("low",), "low", "always"))
+    return GenerationConfig("gemini-test-temp", "low", "", 4096)
+
+
+def test_gemini_temperature_in_config_for_inline_and_file_batches(tmp_path, monkeypatch):
+    gen = _gemini_always(monkeypatch)
+    spec = make_spec(tmp_path, generation=gen, temps=(0.5,), batch=True)
+    c = FakeGemini()
+    submit_batch(spec, 0.5, c)
+    req = c.created[0]["src"][0]
+    assert req["config"]["temperature"] == 0.5 and "temperature" not in req
+    monkeypatch.setattr(batch_mod, "GEMINI_INLINE_MAX_BYTES", 10)
+    spec2 = make_spec(tmp_path, generation=gen, temps=(0.5,), batch=True, run_label="run-2")
+    c2 = FakeGemini()
+    submit_batch(spec2, 0.5, c2)
+    line = json.loads(c2.uploads[0][0].splitlines()[0])
+    assert line["request"]["generation_config"]["temperature"] == 0.5 and "temperature" not in line["request"]

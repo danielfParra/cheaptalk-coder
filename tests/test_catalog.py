@@ -139,3 +139,22 @@ def test_prices_cover_models():
         assert m in prices.PRICES, m
         inp, out = prices.PRICES[m]
         assert 0 < inp < out, m
+
+
+def _gemini_always(monkeypatch):
+    monkeypatch.setitem(catalog.MODELS, "gemini-test-temp", catalog.ModelSpec("gemini", ("low",), "low", "always"))
+    return catalog.GenerationConfig("gemini-test-temp", "low", "", 4096)
+
+
+@pytest.mark.parametrize("style", ["paper", "system"])
+def test_gemini_temperature_goes_inside_config(monkeypatch, style):
+    gen = _gemini_always(monkeypatch)
+    p = catalog.request_payload(gen, "P", "U", 0.5, style=style)
+    assert p["config"]["temperature"] == 0.5 and "temperature" not in p
+    assert "temperature" not in catalog.request_payload(gen, "P", "U", None)["config"]
+
+
+def test_unsupported_provider_raises(monkeypatch):
+    monkeypatch.setitem(catalog.MODELS, "weird", catalog.ModelSpec("mystery", ("low",), "low"))
+    with pytest.raises(ValueError, match="Unsupported provider"):
+        catalog.request_payload(catalog.GenerationConfig("weird", "low", "", 4096), "P", "U")
