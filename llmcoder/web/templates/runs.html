@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Run setup and progress</h1>
+    <p class="subtitle">Estimate token costs locally, review where text is transmitted, launch background runs, and monitor active batches.</p>
+  </div>
+  <span class="badge mono">{{ runs | length }} run(s)</span>
+</div>
+
+<div class="stack">
+  <section class="card card--surface" aria-labelledby="data-flow-heading">
+    <h2 id="data-flow-heading">Where your data goes</h2>
+    <div class="grid-2">
+      <div>
+        <p style="margin: 0 0 var(--s-2);"><strong>Transmitted to your chosen provider only:</strong> <span class="mono">{{ cfg.message_col }}</span>{% if cfg.game_col %} and <span class="mono">{{ cfg.game_col }}</span>{% endif %} ({{ total_rows }} rows, or selected pilot sample).</p>
+        <p class="hint" style="margin: 0;">Kept strictly on this machine: <span class="mono">{{ cfg.keep_cols | join(", ") if cfg.keep_cols else "none" }}</span>. API keys live in your OS keychain and are never logged or shown here.</p>
+      </div>
+      <div>
+        <p style="margin: 0 0 var(--s-2);"><strong>Copies to keep in mind:</strong></p>
+        <ul style="margin: 0; padding-inline-start: 20px; font-size: 14px; color: var(--muted);">
+          <li>Provider API retention & batch result files remain on the provider's servers under their API terms.</li>
+          <li>Cloud-synced project folders (Dropbox, OneDrive) store another copy of project CSVs and manifests.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  {% if not pii_ok %}
+  <div class="alert alert--danger">
+    Personal-data check must be completed (and any hits acknowledged) on the <a class="link" href="/">Data screen</a> before starting a run.
+  </div>
+  {% endif %}
+
+  <section class="card" aria-labelledby="run-setup-heading">
+    <h2 id="run-setup-heading">Run configuration</h2>
+    <form id="run-form" class="stack" style="gap: var(--s-4);">
+      <div class="form-grid">
+        <div class="field">
+          <label for="run-model">Model</label>
+          <select id="run-model" name="model">
+            {% for m in models %}
+            <option value="{{ m }}">{{ m }} ({{ models[m].provider }})</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="run-strategy">Strategy</label>
+          <select id="run-strategy" name="strategy">
+            {% for st in strategies %}
+            <option value="{{ st }}">{{ st }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="run-effort">Reasoning effort (blank = default)</label>
+          <input id="run-effort" type="text" name="effort" placeholder="low / medium / high / none" aria-invalid="false">
+        </div>
+        <div class="field">
+          <label for="run-thinking">Thinking mode (blank = default)</label>
+          <input id="run-thinking" type="text" name="thinking" placeholder="adaptive / disabled" aria-invalid="false">
+        </div>
+        <div class="field">
+          <label for="run-temps">Temperatures (comma-separated, optional)</label>
+          <input id="run-temps" type="text" name="temps" placeholder="e.g. 0, 0.5" aria-invalid="false">
+        </div>
+        <div class="field">
+          <label for="run-runs">Repeated runs</label>
+          <input id="run-runs" type="number" name="runs_count" value="1" min="1" max="10" required aria-invalid="false">
+        </div>
+        <div class="field">
+          <label for="run-sample">Pilot sample size (blank = all rows)</label>
+          <input id="run-sample" type="number" name="sample_n" min="1" placeholder="All {{ total_rows }} rows" aria-invalid="false">
+        </div>
+        <div class="field">
+          <label for="run-cap">Cost cap (USD, optional)</label>
+          <input id="run-cap" type="number" name="cap_usd" step="0.01" min="0.01" placeholder="e.g. 1.00" aria-invalid="false">
+        </div>
+      </div>
+
+      <div class="btn-row">
+        <label class="check-row" style="padding: var(--s-2) var(--s-3);">
+          <input type="checkbox" name="structured" value="1">
+          <span>Structured JSON output</span>
+        </label>
+        <label class="check-row" style="padding: var(--s-2) var(--s-3);">
+          <input type="checkbox" name="batch" value="1">
+          <span>Use 24h Batch API (50% price)</span>
+        </label>
+      </div>
+
+      <label class="check-row" style="padding: var(--s-2) var(--s-3);">
+        <input type="checkbox" name="use_existing_prompts" value="1">
+        <span>Use the prompt files as they are, even if codebook.yaml changed after they were prepared.</span>
+      </label>
+      <label class="check-row" style="padding: var(--s-2) var(--s-3);">
+        <input type="checkbox" name="confirm" value="1">
+        <span>I confirm: the maximum possible cost shown by Estimate may exceed my cost cap, and a batch cannot be stopped once submitted.</span>
+      </label>
+
+      <div id="run-feedback"></div>
+
+      <div class="btn-row">
+        <button class="btn btn--secondary" type="button" hx-post="/runs/estimate" hx-include="#run-form" hx-target="#run-feedback" hx-swap="innerHTML">Estimate cost</button>
+        <button class="btn btn--primary" type="button" hx-post="/runs/start" hx-include="#run-form" hx-target="#run-feedback" hx-swap="innerHTML">Start coding run</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="card" aria-labelledby="runs-list-heading">
+    <div style="display: flex; justify-content: space-between; align-items: center; gap: var(--s-3); margin-block-end: var(--s-3);">
+      <h2 id="runs-list-heading" style="margin: 0;">Project runs</h2>
+      <button class="btn btn--secondary" type="button" hx-get="/runs/fragment" hx-target="#runs-table-box" hx-swap="innerHTML">Refresh status</button>
+    </div>
+    <div id="runs-table-box">
+      {% include "_runs_table.html" %}
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="paper-results-heading">
+    <h2 id="paper-results-heading">Paper validation benchmarks</h2>
+    <p class="hint">Dated table comparing setups against human coding on the author's data (checked <span class="mono">{{ paper_results_date }}</span>).</p>
+    {% if paper_results %}
+    <div tabindex="0" role="region" aria-labelledby="paper-res-caption" class="table-wrapper">
+      <table>
+        <caption id="paper-res-caption">Published human-vs-LLM validation benchmarks</caption>
+        <thead>
+          <tr>
+            <th>Setup</th>
+            <th>Model</th>
+            <th>Strategy</th>
+            <th>Option</th>
+            <th>Agreement vs. Humans</th>
+            <th>Dataset</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for pr in paper_results %}
+          <tr>
+            <th scope="row">{{ pr.setup }}</th>
+            <td data-label="Model" class="mono">{{ pr.model }}</td>
+            <td data-label="Strategy">{{ pr.strategy }}</td>
+            <td data-label="Option">{{ pr.option }}</td>
+            <td data-label="Agreement vs. Humans" class="tabular">{{ pr.agreement_with_humans }}</td>
+            <td data-label="Dataset">{{ pr.dataset }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="hint" style="margin: 0;">{{ paper_results_note }}</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

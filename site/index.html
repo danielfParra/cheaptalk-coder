@@ -1,0 +1,891 @@
+<!doctype html>
+<html lang="en" data-type="software" data-radius="sharp" data-ground="sky" data-buttons="pill" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>llmcoder: local LLM text coding for researchers</title>
+<meta name="description" content="Code open-ended lab and survey chat with Claude, OpenAI, and Gemini from a workbench on your own computer. Keep keys in your OS keychain, mask PII before sending, and export reproducible bundles.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="llmcoder: local LLM text coding for researchers">
+<meta property="og:description" content="Code open-ended research chat with Claude, OpenAI, and Gemini from your own computer. Pre-run cost caps, 50% batch mode, local PII masking, and R&R script parity.">
+<meta property="og:image" content="share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#ffffff">
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/icons/icon.css">
+<!-- <html lang="en" data-radius="sharp">; keep this <style> after the links: layout.css resets --ly-scale -->
+<style>
+:root {
+  --p-bg: #ffffff; --p-surface: #f4f4f4; --p-ink: #111111; --p-muted: #6b6b6b;
+  --p-accent: #1a4be0; --p-accent-ink: #ffffff; --p-action: #1a4be0; --p-action-ink: #ffffff;
+  --p-inv-bg: #111111; --p-inv-surface: #1e1e1e; --p-inv-ink: #ffffff; --p-inv-muted: #9a9a9a;
+  --p-inv-accent: #ffffff; --p-inv-accent-ink: #111111; --p-inv-action: #ffffff; --p-inv-action-ink: #111111;
+  --font-display: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-text: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 400;
+  --display-tracking: -0.03em;
+  --display-tracking-xl: -0.04em;
+  --ly-scale: 0.98;
+}
+</style>
+<link rel="stylesheet" href="assets/ui/base.css">
+<link rel="stylesheet" href="assets/ui/window/fragment.css">
+<link rel="stylesheet" href="assets/ui/diff-review/fragment.css">
+<link rel="stylesheet" href="assets/ui/search/fragment.css">
+<link rel="stylesheet" href="assets/ui/toggles/fragment.css">
+<link rel="stylesheet" href="assets/ui/notify/fragment.css">
+<link rel="stylesheet" href="assets/ui/checklist/fragment.css">
+<link rel="stylesheet" href="assets/ui/terminal-run/fragment.css">
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script src="assets/backgrounds/backgrounds.js"></script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/iris-opens/moment.js">
+<style>
+  /* Crisp contrast on secondary pill buttons and active tabs */
+  html[data-buttons="pill"] .btn--secondary {
+    background: #ffffff; color: #111111; border-color: rgb(17 17 17 / .32);
+  }
+  html[data-buttons="pill"] .btn--secondary:hover {
+    background: #f4f4f4; border-color: #111111;
+  }
+  footer#close .btn--primary { background: var(--p-action); color: var(--p-action-ink); }
+  footer#close .btn--primary:hover { background: color-mix(in oklab, var(--p-action) 84%, #ffffff); }
+  .tabs { --ink: #1a4be0; --bg: #ffffff; }
+  .tabs .tab { border-color: rgb(17 17 17 / .22); color: #111111; }
+  .tabs .tab[aria-selected="true"], .tabs .m-tabs__pill {
+    background: #1a4be0; color: #ffffff; border-color: #1a4be0;
+  }
+  @media (min-width: 640px) and (max-width: 1199px) {
+    .tabs { flex-wrap: nowrap; }
+    .tabs .tab { padding-inline: 10px; font-size: 13px; }
+  }
+  @media (max-width: 639px) {
+    .tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2); width: 100%; }
+    .tabs .tab { width: 100%; min-height: 44px; padding-inline: 8px; }
+  }
+
+  /* Hero collage window + lit sky ground (references/layout-v4.md, hero-collage) */
+  .hero__art {
+    background:
+      radial-gradient(70% 60% at 18% 12%, color-mix(in oklab, var(--ground-surface) 80%, white), transparent 70%),
+      radial-gradient(60% 50% at 90% 100%, color-mix(in oklab, var(--ground-bg) 80%, var(--ground-accent)), transparent 70%),
+      var(--ground-bg);
+  }
+  .hero__art::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .20; mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .3 0 0 0 0 .3 0 0 0 0 .3 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+  .hero__art > .ly-piece--note { left: var(--s-6); bottom: var(--s-6); width: 300px; z-index: 2; }
+  .d-win { background: #fff; color: #16181a; border-radius: var(--r-md); overflow: hidden; font: 400 14px/1.4 var(--font-text);
+           box-shadow: 0 0 0 1px rgb(0 0 0 / .08), 0 24px 60px -28px rgb(0 0 0 / .42); text-align: left; }
+  .d-win__bar { display: flex; align-items: center; gap: 10px; height: 40px; padding: 0 14px; border-bottom: 1px solid rgb(0 0 0 / .07); font-size: 13px; color: #4d5257; }
+  .d-win__dots { display: flex; gap: 6px; }
+  .d-win__dots i { width: 10px; height: 10px; border-radius: 50%; background: #dcdfe2; }
+  .d-win__body { display: grid; grid-template-columns: 148px 1fr; min-height: 410px; }
+  .d-side { padding: 14px 10px; border-right: 1px solid rgb(0 0 0 / .07); display: grid; align-content: start; gap: 2px; font-size: 13px; color: #4d5257; }
+  .d-side > span { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: var(--r-sm); }
+  .d-side > span.is-on { background: rgb(26 75 224 / .09); color: #1a4be0; font-weight: 500; }
+  .d-side > span i { width: 12px; height: 12px; border-radius: 3px; background: currentColor; opacity: .28; flex: none; }
+  .d-side .d-side__label { font-size: 13px; color: #52575c; height: 24px; margin-top: 8px; }
+  .d-main { padding: 16px 18px; padding-right: var(--ly-cut-room); display: grid; align-content: start; gap: 12px; min-width: 0; }
+  .d-main__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .d-main__head h4 { font: 600 16px/1.2 var(--font-text); letter-spacing: -0.01em; margin: 0; color: #111111; }
+  .d-btn { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border-radius: var(--r-sm); background: #1a4be0; color: #fff; font-size: 13px; font-weight: 500; white-space: nowrap; }
+  .d-tabs { display: flex; gap: 4px; font-size: 13px; flex-wrap: nowrap; }
+  .d-tabs span { padding: 4px 8px; border-radius: 99px; color: #4d5257; white-space: nowrap; }
+  .d-tabs span.is-on { background: rgb(0 0 0 / .06); color: #111111; font-weight: 500; }
+  .d-rows { display: grid; border-top: 1px solid rgb(0 0 0 / .07); }
+  .ly-piece--main .d-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px 82px; align-items: center; gap: 10px; padding: 9px 2px; border-bottom: 1px solid rgb(0 0 0 / .07); font-size: 13px; }
+  .d-code { display: inline-grid; place-items: center; height: 26px; border-radius: var(--r-sm); background: #f4f4f4; color: #111111; font: 500 12px/1 var(--font-mono); }
+  .d-row b { display: block; font-weight: 500; color: #111111; }
+  .d-row small { color: #52575c; font-size: 13px; display: block; }
+  .d-row .num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--font-mono); color: #4d5257; }
+  .d-chip { justify-self: end; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 99px; font-size: 13px; font-weight: 500; background: #e7f4ec; color: #155c37; white-space: nowrap; }
+  .d-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .d-chip--low { background: #fdf0dc; color: #784800; }
+  .d-chip--mask { background: #e8eefc; color: #173fb8; }
+  .d-card { background: #fff; color: #16181a; border-radius: var(--r-md); padding: 14px 16px; font: 400 14px/1.4 var(--font-text); text-align: left;
+            box-shadow: 0 0 0 1px rgb(0 0 0 / .08), 0 18px 44px -20px rgb(0 0 0 / .42); }
+  .d-card h5 { margin: 0 0 4px; font: 600 14px/1.3 var(--font-text); color: #111111; }
+  .d-card__row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+  .d-note__line { display: flex; align-items: center; gap: 10px; padding: 7px 0; font-size: 13px; color: #26292e; border-top: 1px solid rgb(0 0 0 / .06); }
+  .d-note__line i { width: 18px; height: 18px; border-radius: 50%; flex: none; display: grid; place-items: center; background: #e7f4ec; color: #155c37; font-style: normal; font-size: 12px; font-weight: 700; }
+  .d-note__line i.info { background: #e8eefc; color: #173fb8; }
+  .d-note__line b { font-weight: 500; color: #111111; }
+  .hero__proof { font-size: var(--t-small); color: #4d5257; }
+  @media (min-width: 1024px) and (max-width: 1279px) {
+    .d-win__body { grid-template-columns: 1fr; }
+    .d-side { display: none; }
+    .d-main { padding-right: 28px; }
+  }
+  @media (max-width: 1023px) { .hero__art > .ly-piece--note { left: var(--s-4); bottom: var(--s-4); width: 270px; } }
+  @media (max-width: 639px) {
+    .hero__art > .ly-piece--main { width: calc(100% - 24px); left: 12px; top: 12px; right: auto; }
+    .d-win__body { grid-template-columns: 1fr; min-height: 0; }
+    .d-side, .d-main__head .d-btn { display: none; }
+    .d-main { padding: 12px 14px; }
+    .ly-piece--main .d-row { grid-template-columns: 44px minmax(0, 1fr) 78px; gap: 8px; }
+    .ly-piece--main .d-row:nth-child(n+3) { display: none; }
+    .d-row .num { display: none; }
+  }
+
+  /* App frame (sections-library.md app-frame) */
+  .app.ui { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); margin-top: var(--s-6); background: var(--u-bg); border: 1px solid var(--u-border); border-radius: var(--u-r); box-shadow: var(--u-shadow); min-height: 460px; max-height: 520px; }
+  .app > .app__pane { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+  .app > .app__pane + .app__pane { border-left: 1px solid var(--u-line); }
+  .app > .app__pane > .ui-panel { width: 100%; border: 0; border-radius: 0; box-shadow: none; }
+  .app > .app__pane::after { content: ""; position: absolute; inset: auto 0 0 0; height: 48px; background: linear-gradient(transparent, var(--u-bg)); pointer-events: none; }
+  @media (min-width: 1024px) and (max-width: 1279px) { .app.ui { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); } }
+  @media (max-width: 1023px) {
+    .app.ui { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); max-height: none; }
+    .app > .app__pane--list { max-height: 236px; }
+    .app > .app__pane--list::after { display: none; }
+    .app .ui-win__side { display: none; }
+    .app .ui-win__body { grid-template-columns: minmax(0, 1fr); }
+    .app > .app__pane + .app__pane { border-left: 0; border-top: 1px solid var(--u-line); }
+  }
+  @media (max-width: 639px) {
+    .app.ui { grid-template-rows: minmax(0, 1fr); }
+    .app > .app__pane--list { display: none; }
+    .app > .app__pane + .app__pane { border-top: 0; }
+  }
+  /* Lift UI mock contrast on light chips/hunks above 4.5:1 */
+  .ui-diff__hunk span, .ui-win__st.is-done, .ui-checks .ui-meta { color: #3d4247; }
+  .ui-check.is-done .ui-check__box svg { stroke: #ffffff; }
+  .ui-check.is-done .ui-check__label { color: #111111; }
+
+  /* Demo video & unboxed flat 6-screen list (flush on container/column edges) */
+  #demo .frame--video { width: 100%; aspect-ratio: 16 / 10; height: auto; background: #111111; }
+  #demo .frame--video::before { display: none; }
+  #demo video.frame__img { object-fit: cover; width: 100%; height: 100%; background: #111111; }
+  .screen-list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-5); }
+  @media (min-width: 1024px) {
+    #demo .frame--video { aspect-ratio: auto; height: 500px; }
+    #demo video.frame__img { object-fit: contain; }
+  }
+  .screen-list > li { padding: 0; font-size: var(--t-small); display: grid; gap: 2px; }
+  .screen-list > li b { font-weight: 500; color: #111111; }
+  .screen-list > li span { color: #4d5257; font-size: 13px; }
+  @media (max-width: 1023px) {
+    .screen-list { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-3) var(--s-4); }
+  }
+  @media (max-width: 639px) {
+    .screen-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-3); }
+  }
+
+  /* Capabilities 2x2 */
+  #features .panel { --p-h: 296px; }
+  @media (min-width: 1024px) and (max-width: 1279px) {
+    #features .panel { --p-h: 248px; }
+    #features .section-head { margin-bottom: var(--s-5); }
+  }
+  @media (min-width: 640px) and (max-width: 1023px) {
+    #features .grid > .card.span-6 { grid-column: 1 / -1; }
+    #features .panel { --p-h: 212px; }
+    #features .section-head { margin-bottom: var(--s-4); }
+  }
+  @media (max-width: 639px) {
+    #features .panel { --p-h: 116px; }
+    #features .section-head { margin-bottom: var(--s-3); }
+    #features .card { gap: 4px; }
+    #features .card > p { font-size: 14px; line-height: 1.4; }
+  }
+
+  /* Security boundary (iris-opens dark-band) */
+  .boundary-rows { margin: 0; padding: 0; list-style: none; display: grid; gap: 14px; }
+  .boundary-rows > li {
+    display: flex; justify-content: space-between; align-items: baseline; gap: var(--s-4);
+    background: var(--p-inv-surface); border-radius: var(--r-md); padding: 22px 18px; font-size: var(--t-small);
+  }
+  .boundary-rows > li span:first-child { color: #c7c7c7; }
+  .boundary-rows > li span:last-child { color: #ffffff; font-weight: 500; text-align: right; }
+  @media (max-width: 639px) {
+    .boundary-rows { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .boundary-rows > li { flex-direction: column; gap: 2px; padding: 9px 10px; font-size: 13px; }
+    .boundary-rows > li span:last-child { text-align: left; }
+  }
+
+  /* Install terminal frame using kit .panel + .stage + .ui-term with dark-ink code and blue Copy link */
+  .install-stage { --p-h: 460px; }
+  .install-stage .ui-term { width: 100%; background: #ffffff; color: #111111; }
+  .install-stage .ui-term__screen { display: flex; flex-direction: column; gap: var(--s-3); padding: var(--s-5); background: #ffffff; color: #111111; }
+  .copy-link {
+    background: none; border: 0; padding: 0; color: #1a4be0; font: 500 13px/1 var(--font-text);
+    text-decoration: underline; text-underline-offset: 4px; cursor: pointer; white-space: nowrap;
+  }
+  .copy-link:hover { color: #111111; }
+  .install-term { display: flex; flex-direction: column; min-width: 0; }
+  .install-term pre {
+    margin: 0; overflow-x: auto; font: 400 13.5px/1.6 var(--font-mono); color: #111111; white-space: pre;
+  }
+  .install-note { font-size: var(--t-small); color: #4d5257; margin: 0; }
+  @media (max-width: 1023px) {
+    .install-stage { --p-h: 340px; }
+    .install-stage .ui-term__screen { padding: var(--s-4); }
+  }
+  @media (max-width: 639px) {
+    .install-stage { --p-h: 244px; }
+    .install-stage .ui-term__screen { padding: var(--s-4); gap: var(--s-2); }
+    .copy-link { min-height: 44px; display: inline-flex; align-items: center; }
+    .install-term pre { font-size: 12px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+  }
+
+  /* FAQ section compact visual (visible at all widths including phone) */
+  #faq .faq-term-box { margin-top: var(--s-5); }
+  #faq .faq__item { padding: var(--s-4) 0; }
+  @media (max-width: 639px) {
+    #faq .faq-term-box { margin-top: var(--s-3); }
+    #faq .faq-term-box .ui-term__screen { padding: 10px 12px; }
+    #faq .faq-term-box .ui-term__log { display: none; }
+    #faq .faq__item { padding: 6px 0; gap: 2px; }
+    #faq .faq__item > h3 { font-size: 15px; line-height: 1.3; }
+    #faq .faq__item > p { font-size: 13.5px; line-height: 1.35; }
+  }
+
+  /* Footer close--word overflow fix & mobile rhythm */
+  .close__word { line-height: 1.04; overflow: visible; padding-top: 4px; }
+  @media (max-width: 639px) {
+    footer.closing { padding-block: 44px 28px; }
+    footer.closing > .wrap { row-gap: var(--s-3); }
+    .close__word { font-size: 36px; padding-top: 0; }
+    .closing__cta { gap: var(--s-3); }
+    .closing__links { gap: var(--s-3); }
+    .closing__links > .grid { row-gap: var(--s-2); }
+    .closing__links .footer__lede { display: none; }
+    .footer ul li a { min-height: 36px; }
+  }
+</style>
+</head>
+<body>
+<!-- type: software
+     deal: hero collage, nav nav-centre, close close-word, footer footer-dark, rhythm dark-band, buttons pill, mark wordmark
+     palette: white-link-blue (#ffffff / #f4f4f4 / #111111 / #1a4be0)
+     type pairing: system font stacks (no font files are fetched)
+     moment: iris-opens (#security) -->
+
+<header class="nav nav--centre">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#top">llmcoder</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item">
+        <a class="nav__link" href="#workbench">Workbench <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        <div class="nav__menu">
+          <div class="wrap grid">
+            <div class="menu-col span-4">
+              <p class="t-label">Local pipeline</p>
+              <a href="#workbench">Disagreement review<span>Resolve flagged rows and rules</span></a>
+              <a href="#demo">Six workbench screens<span>Watch the 81-second demo</span></a>
+            </div>
+            <div class="menu-col span-4">
+              <p class="t-label">Guarantees</p>
+              <a href="#features">Codebook and PII guard<span>Local masking before send</span></a>
+              <a href="#security">Local 127.0.0.1 boundary<span>OS keychain credentials only</span></a>
+            </div>
+            <div class="menu-col span-4">
+              <p class="t-label">Setup</p>
+              <a href="#install">Agent skills and CLI<span>Claude Code, Codex, Antigravity</span></a>
+              <a href="#faq">Questions and privacy<span>Offline tests and key safety</span></a>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="nav__item"><a class="nav__link" href="#demo">Screens</a></div>
+      <div class="nav__item"><a class="nav__link" href="#features">Features</a></div>
+      <div class="nav__item"><a class="nav__link" href="#security">Local security</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--primary" href="#install">Install llmcoder</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+
+<main id="top">
+  <!-- 1. HERO (dealt: collage) -->
+  <section class="hero hero--collage" data-enter aria-labelledby="hero-h">
+    <div class="wrap">
+      <div class="hero-text grid hero__grid">
+        <div class="hero__text span-5">
+          <h1 id="hero-h">LLM text coding for researchers</h1>
+          <p class="hero__lead">Code open-ended lab and survey chat with Claude, OpenAI, and Gemini from a workbench on your own computer (127.0.0.1). Version codebook.yaml, mask PII on disk, and export selective ZIPs.</p>
+          <div class="btn-row">
+            <a class="btn btn--primary" href="#install">Install llmcoder</a>
+            <a class="btn btn--secondary" href="#demo">Watch demo</a>
+          </div>
+          <p class="hero__proof">An offline test suite, OS keychain credentials, and Code/text_llms_new.py parity.</p>
+        </div>
+        <div class="hero__art span-6 start-7" role="img" aria-label="llmcoder study workspace showing codebook rows, masking states, and dry-run approval">
+          <div class="ly-piece ly-piece--main d-win ui" aria-hidden="true">
+            <div class="d-win__bar"><span class="d-win__dots"><i></i><i></i><i></i></span><span>llmcoder · bargaining-chat-v2</span></div>
+            <div class="d-win__body">
+              <div class="d-side">
+                <span><i></i>Data &amp; PII</span>
+                <span class="is-on"><i></i>Codebook</span>
+                <span><i></i>Runs</span>
+                <span><i></i>Agreement</span>
+                <span><i></i>Review</span>
+                <span><i></i>Export</span>
+                <span class="d-side__label">Providers</span>
+                <span><i></i>Claude</span>
+                <span><i></i>OpenAI</span>
+                <span><i></i>Gemini</span>
+              </div>
+              <div class="d-main">
+                <div class="d-main__head"><h4>Messages</h4><span class="d-btn">Dry run</span></div>
+                <div class="d-tabs"><span class="is-on">All 1,420</span><span>Flagged</span><span>Masked</span></div>
+                <div class="d-rows">
+                  <div class="d-row"><span class="d-code">M-014</span><div><b>Split 60/40 if Friday</b><small>offer · alpha 0.89</small></div><span class="num">0.94</span><span class="d-chip">Agreed</span></div>
+                  <div class="d-row"><span class="d-code">M-019</span><div><b>Meet halfway at 52</b><small>compromise · offer check</small></div><span class="num">0.61</span><span class="d-chip d-chip--low">Flagged</span></div>
+                  <div class="d-row"><span class="d-code">M-022</span><div><b>Write to EMAIL_01</b><small>logistics · PII redacted</small></div><span class="num">1.00</span><span class="d-chip d-chip--mask">Masked</span></div>
+                  <div class="d-row"><span class="d-code">M-031</span><div><b>Final margin above 48</b><small>floor_claim · 3 raters</small></div><span class="num">0.91</span><span class="d-chip">Agreed</span></div>
+                  <div class="d-row"><span class="d-code">M-038</span><div><b>Drop shipping to close</b><small>concession · batch queue</small></div><span class="num">0.88</span><span class="d-chip">Agreed</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="ly-piece ly-piece--note d-card" aria-hidden="true" data-ly-steps="700">
+            <div class="d-card__row"><h5>Dry-run estimate</h5><span class="d-chip" data-step data-step-at="4">Ready</span></div>
+            <div class="d-note__line" data-step><i class="info">i</i><span><b>1,420 rows</b> from sendable.csv</span></div>
+            <div class="d-note__line" data-step><i>&#10003;</i><span><b>50% batch API</b> under spend cap</span></div>
+            <div class="d-note__line" data-step><i>&#10003;</i><span>Keys read from <b>OS keychain</b></span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. APP-FRAME -->
+  <section class="section" id="workbench" aria-labelledby="workbench-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-5">
+          <h2 id="workbench-h">Review flagged chat rows in the llmcoder workbench</h2>
+        </div>
+        <div class="span-6 start-7 stack-4">
+          <p class="t-lead">Inspect model labels side by side, check rule violations from codebook.yaml, and write human overrides directly to review.jsonl before exporting CSVs.</p>
+          <p><a class="link" href="#demo">See the six workbench screens</a></p>
+        </div>
+      </div>
+
+      <div class="ui app fill" role="img" aria-label="llmcoder flagged-message list beside codebook rule review" data-ui-pause-host>
+        <div class="app__pane app__pane--list">
+          <div class="ui ui-panel ui-win" data-ui="window" data-open="Flagged" data-work="Checking" data-done="Accepted">
+            <div class="ui-win__bar">
+              <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="ui-win__crumb">llmcoder <i>/</i> <b>Review</b></span>
+              <span class="ui-spacer"></span>
+              <span class="ui-win__search" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg><span class="ui-win__ph">Filter</span><span class="ui-kbd">/</span></span>
+            </div>
+            <div class="ui-win__body">
+              <nav class="ui-win__side" aria-hidden="true">
+                <span class="ui-win__nav is-on">Flagged<em>14</em></span>
+                <span class="ui-win__nav">Disagree<em>9</em></span>
+                <span class="ui-win__nav">Rules<em>5</em></span>
+                <span class="ui-win__nav">Accepted<em>312</em></span>
+                <span class="ui-win__label">Codes</span>
+                <span class="ui-win__nav"><span class="ui-win__hash">#</span>offer</span>
+                <span class="ui-win__nav"><span class="ui-win__hash">#</span>compromise</span>
+              </nav>
+              <div class="ui-win__main">
+                <div class="ui-win__cols" aria-hidden="true"><span>Row</span><span>Message &amp; rule</span><span>State</span><span>Run</span></div>
+                <ul class="ui-win__rows">
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="1">19</span><span class="ui-win__who">M-019</span><span class="ui-win__sub">requires offer</span><span class="ui-win__st is-you" data-st>Flagged</span><span class="ui-win__age">r3</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="3">24</span><span class="ui-win__who">M-024</span><span class="ui-win__sub">rater split</span><span class="ui-win__st" data-st>Flagged</span><span class="ui-win__age">r3</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="4">31</span><span class="ui-win__who">M-031</span><span class="ui-win__sub">exclusive rule</span><span class="ui-win__st" data-st>Flagged</span><span class="ui-win__age">r3</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="2">39</span><span class="ui-win__who">M-039</span><span class="ui-win__sub">promise check</span><span class="ui-win__st" data-st>Flagged</span><span class="ui-win__age">r3</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="5">44</span><span class="ui-win__who">M-044</span><span class="ui-win__sub">hard limit</span><span class="ui-win__st is-done" data-st>Accepted</span><span class="ui-win__age">r2</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="3">48</span><span class="ui-win__who">M-048</span><span class="ui-win__sub">deadline offer</span><span class="ui-win__st is-done" data-st>Accepted</span><span class="ui-win__age">r2</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="1">52</span><span class="ui-win__who">M-052</span><span class="ui-win__sub">PII masked</span><span class="ui-win__st is-done" data-st>Accepted</span><span class="ui-win__age">r2</span></li>
+                  <li class="ui-win__row" data-row><span class="ui-avatar" data-tone="4">57</span><span class="ui-win__who">M-057</span><span class="ui-win__sub">counteroffer</span><span class="ui-win__st" data-st>Flagged</span><span class="ui-win__age">r3</span></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="app__pane app__pane--open" data-ui-loop>
+          <div class="ui ui-panel ui-diff" data-ui="diff-review">
+            <div class="ui-diff__head">
+              <svg class="ui-icon ui-diff__fold" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.25 3.5 3.5 3.5-3.5"/></svg>
+              <span class="ui-diff__repo">llmcoder/demo</span><i class="ui-diff__slash" aria-hidden="true">/</i>
+              <span class="ui-diff__path"><span class="ui-diff__dir">reviews/</span><b>row_M019.yaml</b></span>
+              <span class="ui-spacer"></span>
+              <span class="ui-diff__stat"><b class="is-add"><span class="ui-diff__was">+1</span><span class="ui-diff__now">+2</span></b><b class="is-del"><span class="ui-diff__was">&minus;1</span><span class="ui-diff__now">&minus;1</span></b></span>
+            </div>
+            <div class="ui-diff__hunk"><span>@@ M-019 · C-04 @@</span> <em class="ui-diff__sig">"Split 52/unit, ship Monday"</em></div>
+            <div class="ui-diff__lines">
+              <div class="ui-diff__ln"><i>12</i><i>12</i><span class="ui-diff__code" data-i="1"><span class="k">raters:</span> claude-haiku / gpt-5.4 / gemini</span></div>
+              <div class="ui-diff__ln is-del"><i>13</i><i></i><span class="ui-diff__code" data-i="1"><span class="k">rule:</span> <mark class="ui-diff__w">compromise without offer</mark></span></div>
+              <div class="ui-diff__ln is-add"><i></i><i>13</i><span class="ui-diff__code" data-i="1"><span class="k">rule:</span> <mark class="ui-diff__w">compromise + offer valid</mark></span></div>
+              <div class="ui-diff__ln is-target" data-diff-target><i>14</i><i>14</i><span class="ui-diff__code" data-i="1"><span class="k">codes:</span> <mark class="ui-diff__w">compromise</mark></span></div>
+              <div class="ui-diff__sug" data-diff-sug><div class="ui-diff__ln is-add"><i></i><i>14</i><span class="ui-diff__code" data-i="1"><span class="k">codes:</span> <mark class="ui-diff__w">offer, compromise</mark></span></div></div>
+              <div class="ui-diff__thread">
+                <div class="ui-diff__by">
+                  <span class="ui-avatar" data-tone="4">PI</span>
+                  <span class="ui-diff__name">Lead coder</span>
+                  <span class="ui-diff__time">local</span>
+                  <span class="ui-spacer"></span>
+                  <span class="ui-diff__act" data-diff-act>
+                    <button class="ui-btn ui-btn--sm ui-diff__apply" type="button" tabindex="-1" data-diff-apply><span class="ui-diff__lbl">Accept override</span><i class="ui-diff__spin" aria-hidden="true"></i></button>
+                    <span class="ui-chip ui-diff__done"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 8.4 2.6 2.6L12 5.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Saved to review.jsonl</span>
+                  </span>
+                </div>
+                <div class="ui-diff__msg">Adds <code>offer</code> alongside <code>compromise</code> per codebook v1.2.</div>
+              </div>
+              <div class="ui-diff__ln"><i>15</i><i>15</i><span class="ui-diff__code" data-i="1"><span class="k">krippendorff_alpha:</span> 0.88 (nominal)</span></div>
+              <div class="ui-diff__ln"><i>16</i><i>16</i><span class="ui-diff__code" data-i="1"><span class="k">source:</span> data/sendable.csv</span></div>
+              <div class="ui-diff__ln"><i>17</i><i>17</i><span class="ui-diff__code" data-i="1"><span class="k">export:</span> hash_id_only</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. WALKTHROUGH & VOICED VIDEO DEMO -->
+  <section class="section" id="demo" aria-labelledby="demo-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-5 stack-4">
+          <div class="section-head">
+            <h2 id="demo-h">Six llmcoder workbench screens from chat CSV to ZIP</h2>
+            <p>Launch <code>llmcoder serve</code> on localhost with vendored HTMX, zero remote CDNs, and one screen per stage.</p>
+          </div>
+          <ul class="screen-list">
+            <li><b>1. Data &amp; PII</b><span>Mask to sendable.csv</span></li>
+            <li><b>2. Codebook</b><span>Version YAML rules</span></li>
+            <li><b>3. Runs</b><span>Check caps and batch</span></li>
+            <li><b>4. Agreement</b><span>Nominal alpha</span></li>
+            <li><b>5. Review</b><span>Log human overrides</span></li>
+            <li><b>6. Export</b><span>Selective safe ZIP</span></li>
+          </ul>
+        </div>
+        <div class="span-6 start-7">
+          <figure class="frame frame--split frame--video">
+            <img class="frame__img" src="media/demo-poster.png" alt="Poster of the 81-second llmcoder walkthrough across the six workbench screens.">
+          </figure>
+          <p><a class="link" href="{{VIDEO_URL}}">Watch the 81-second walkthrough</a></p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4 & 5. CAPABILITIES 2x2 (two screens) -->
+  <section class="section g2 g2m" id="features" aria-labelledby="features-h">
+    <div class="wrap">
+      <div class="group">
+        <div class="section-head">
+          <h2 id="features-h">Codebooks, PII masking, and R&amp;R parity in llmcoder. <span class="muted">Four local steps from instructions to replication.</span></h2>
+        </div>
+        <div class="grid">
+          <article class="card card--row card--open span-6">
+            <h3>Draft codebook schemas</h3>
+            <p>Reads instructions and drafts versioned codebook.yaml without sampling.</p>
+            <div class="panel">
+              <div class="stage stage--fade-b"><div class="at-rise fit to-edge" style="--fit-max:390px;--ax:max(24px, 50% - 195px);--ay:42px;--ay-sm:16px" data-ui-loop>
+                <div class="ui ui-panel ui-search" data-ui="search">
+                  <div class="ui-search__field">
+                    <svg class="ui-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
+                    <span class="ui-search__q"><span data-search-q>instructions offer rule</span><i class="ui-search__caret"></i></span>
+                    <kbd class="ui-search__kbd">YAML</kbd>
+                  </div>
+                  <div class="ui-search__group">Project artifacts</div>
+                  <ul class="ui-search__list" data-search-list>
+                    <li class="ui-search__row is-sel"><span class="ui-search__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg></span><span class="ui-search__t"><b>codebook.yaml</b> v1.2 (11 codes)</span><span class="ui-search__m">Schema</span></li>
+                    <li class="ui-search__row"><span class="ui-search__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></svg></span><span class="ui-search__t"><b>instructions/</b>bargaining_task.md</span><span class="ui-search__m">Guide</span></li>
+                    <li class="ui-search__row"><span class="ui-search__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="M2.5 4.5h11v8h-11z"/></svg></span><span class="ui-search__t"><b>sendable.csv</b> (1,420 messages)</span><span class="ui-search__m">Clean</span></li>
+                  </ul>
+                  <div class="ui-search__foot"><span>Zero silent sampling</span><span>Chunked by conv_id</span></div>
+                </div>
+              </div></div>
+            </div>
+          </article>
+          <article class="card card--row card--open span-6">
+            <h3>Mask CSV participant PII with llmcoder</h3>
+            <p>Masks emails, phones, and IDs into sendable.csv with OS keychain keys.</p>
+            <div class="panel">
+              <div class="stage stage--fade-b"><div class="at-right to-edge" style="--ax:28px;--ay:28px;--w:380px">
+                <div class="ui ui-panel ui-toggles" data-ui="toggles">
+                  <div class="ui-head">
+                    <svg class="ui-icon ui-toggles__ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 13 4v3.6c0 3-2.1 5.4-5 6.6-2.9-1.2-5-3.6-5-6.6V4z"/><path d="m5.8 8 1.6 1.6 3-3.2"/></svg>
+                    <div class="ui-title">Local PII guard</div>
+                    <span class="ui-spacer"></span>
+                    <div class="ui-meta" data-tg-count>3 of 4 on</div>
+                  </div>
+                  <ul class="ui-toggles__list">
+                    <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Mask email and phone tokens</span><span class="ui-tg__sub">Rewrites into sendable.csv</span></span><button class="ui-switch is-on" type="button" role="switch" aria-checked="true" aria-label="Mask email and phone tokens"><i></i></button></li>
+                    <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Exclude flagged rows</span><span class="ui-tg__sub">Drops excluded IDs locally</span></span><button class="ui-switch is-on" type="button" role="switch" aria-checked="true" aria-label="Exclude flagged rows"><i></i></button></li>
+                    <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Strip original_message in ZIP</span><span class="ui-tg__sub">Default replication guard</span></span><button class="ui-switch is-on" type="button" role="switch" aria-checked="true" aria-label="Strip original_message in ZIP"><i></i></button></li>
+                    <li class="ui-tg"><span class="ui-tg__text"><span class="ui-tg__label">Include raw text in ZIP</span><span class="ui-tg__sub">Off unless checked</span></span><button class="ui-switch" type="button" role="switch" aria-checked="false" aria-label="Include raw text in ZIP"><i></i></button></li>
+                  </ul>
+                </div>
+              </div></div>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="grid">
+          <article class="card card--row card--open span-6">
+            <h3>Cap llmcoder spend before API runs</h3>
+            <p>Counts tokens locally, checks spend caps, and queues 50% batch runs.</p>
+            <div class="panel">
+              <div class="stage stage--fade-b"><div class="at-rise fit" style="--fit-max:390px;--ax:max(20px, 50% - 195px);--ay:calc(100% - 184px);--ay-sm:8px">
+                <div class="ui ui-notify" data-ui="notify">
+                  <ul class="ui-notify__list" data-notify-list>
+                    <li class="ui-note"><span class="ui-agent ui-note__av" aria-hidden="true"></span><span class="ui-note__text"><span class="ui-note__title">Dry-run cost verified<time>local</time></span><span class="ui-note__body">1,420 rows under $5.00 cap</span></span><span class="ui-btn ui-btn--sm ui-note__btn">Confirm</span></li>
+                    <li class="ui-note"><span class="ui-avatar ui-note__av" data-tone="3">BT</span><span class="ui-note__text"><span class="ui-note__title">Batch mode enabled<time>50% off</time></span><span class="ui-note__body">Claude and OpenAI queued</span></span></li>
+                    <li class="ui-note"><span class="ui-note__ico"><svg class="ui-icon" viewBox="0 0 16 16"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg></span><span class="ui-note__text"><span class="ui-note__title">Model guide fresh<time>30d TTL</time></span><span class="ui-note__body">Pricing verified offline</span></span></li>
+                  </ul>
+                </div>
+              </div></div>
+            </div>
+          </article>
+          <article class="card card--row card--open span-6">
+            <h3>Export R&amp;R replication ZIPs</h3>
+            <p>Preserves Code/text_llms_new.py parity and nominal Krippendorff's alpha.</p>
+            <div class="panel">
+              <div class="stage stage--fade-b"><div class="at-rise fit" style="--fit-max:390px;--ax:max(20px, 50% - 195px);--ay:28px;--ay-sm:16px">
+                <div class="ui ui-panel ui-checks" data-ui="checklist">
+                  <div class="ui-checks__head">
+                    <div class="ui-title">Replication package</div>
+                    <span class="ui-spacer"></span>
+                    <div class="ui-meta" data-checks-count>4 of 4</div>
+                  </div>
+                  <div class="ui-checks__bar"><i data-checks-bar style="--k:1"></i></div>
+                  <ul class="ui-checks__list">
+                    <li class="ui-check is-done"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">codebook.yaml v1.2 pinned</span></li>
+                    <li class="ui-check is-done"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">Nominal Krippendorff's alpha</span></li>
+                    <li class="ui-check is-done"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">R&amp;R script parity passes</span></li>
+                    <li class="ui-check is-done"><span class="ui-check__box"><svg viewBox="0 0 16 16"><path d="m4.5 8.2 2.3 2.3 4.7-5"/></svg></span><span class="ui-check__label">decisions.md and prompts saved</span></li>
+                  </ul>
+                </div>
+              </div></div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. SECURITY BOUNDARY (dealt moment: iris-opens, dark-band rhythm) -->
+  <section class="section ground-inverse" id="security" data-moment="iris-opens" data-moment-opts='{"from": "base"}' aria-labelledby="security-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-5 stack-4">
+          <div class="section-head">
+            <h2 id="security-h">Your data stays on your computer, except what you send to your provider</h2>
+            <p>Your data goes only to the model providers you choose. We never receive it. Hosted tools route chat through third-party servers, while llmcoder runs inside your Python environment and the workbench only answers requests from your own computer.</p>
+          </div>
+          <p><a class="link" href="#install">See install commands</a></p>
+        </div>
+        <div class="span-6 start-7">
+          <ul class="boundary-rows" aria-label="Security architecture facts">
+            <li><span>Server binding</span><span>Localhost 127.0.0.1 only</span></li>
+            <li><span>Secret storage</span><span>OS keychain via Python keyring</span></li>
+            <li><span>Pre-flight privacy</span><span>Regex PII mask to sendable.csv</span></li>
+            <li><span>Outbound targets</span><span>Anthropic, OpenAI, or Google only</span></li>
+            <li><span>Workbench assets</span><span>Vendored HTMX with zero CDNs</span></li>
+            <li><span>Replication ZIP</span><span>Omits raw text unless checked</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. INSTALL & AGENT SKILLS (tabs) -->
+  <section class="section" id="install" aria-labelledby="install-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-5 stack-4">
+          <div class="section-head">
+            <h2 id="install-h">Install llmcoder and its agent skill</h2>
+            <p>Pick your coding agent or Python CLI on Windows PowerShell or macOS. llmcoder shows a cost estimate before every run, and refuses a batch above your cap unless you confirm it.</p>
+          </div>
+          <div class="tabs" role="tablist" aria-label="Installation targets">
+            <button class="tab" id="tab-claude" type="button" role="tab" aria-selected="true" aria-controls="panel-claude code-claude">Claude Code</button>
+            <button class="tab" id="tab-codex" type="button" role="tab" aria-selected="false" aria-controls="panel-codex code-codex">Codex</button>
+            <button class="tab" id="tab-agy" type="button" role="tab" aria-selected="false" aria-controls="panel-agy code-agy">Antigravity</button>
+            <button class="tab" id="tab-pip" type="button" role="tab" aria-selected="false" aria-controls="panel-pip code-pip">Python CLI</button>
+          </div>
+
+          <div id="panel-claude" role="tabpanel" aria-labelledby="tab-claude">
+            <p class="t-lead">Adds the llmcoder marketplace from <code>.claude-plugin/marketplace.json</code>, installs the plugin, and gives you the <code>/llmcoder</code> skill to mask CSVs, estimate spend, and launch the workbench.</p>
+          </div>
+          <div id="panel-codex" role="tabpanel" aria-labelledby="tab-codex" hidden>
+            <p class="t-lead">Copies <code>skills/llmcoder</code> into your Codex skills folder for end-to-end study coding.</p>
+          </div>
+          <div id="panel-agy" role="tabpanel" aria-labelledby="tab-agy" hidden>
+            <p class="t-lead">Installs <code>skills/llmcoder</code> and its dated <code>references/model-guide.md</code> directly into Antigravity's agent skills folder.</p>
+          </div>
+          <div id="panel-pip" role="tabpanel" aria-labelledby="tab-pip" hidden>
+            <p class="t-lead">Run the Python 3.11+ CLI and FastAPI workbench directly on Windows, macOS, or Linux with no agent harness required.</p>
+          </div>
+        </div>
+
+        <div class="span-6 start-7">
+          <div class="panel install-stage"><div class="stage stage--fade-b"><div class="at-rise fit to-edge" style="--fit-max:520px;--ax:max(24px, 50% - 260px);--ay:40px;--ay-sm:12px">
+            <div class="ui ui-panel ui-term install-term" id="code-claude" role="tabpanel" aria-labelledby="tab-claude">
+              <div class="ui-term__head">
+                <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="ui-term__title">Claude Code · Windows / macOS</span>
+                <span class="ui-spacer"></span>
+                <button class="copy-link" type="button" data-copy-target="cmd-claude">Copy command</button>
+              </div>
+              <div class="ui-term__screen">
+                <pre><code id="cmd-claude"># 1. In Claude Code: add the marketplace and install the plugin
+/plugin marketplace add {{REPO_URL}}
+/plugin install llmcoder@llmcoder
+
+# 2. In your terminal: install the Python package it drives
+pip install "git+{{REPO_URL}}"
+
+# 3. Start the skill: type /llmcoder:llmcoder  (or say "use llmcoder")</code></pre>
+                <p class="install-note">Requires Python 3.11+ and Claude Code. No clone needed.</p>
+              </div>
+            </div>
+
+            <div class="ui ui-panel ui-term install-term" id="code-codex" role="tabpanel" aria-labelledby="tab-codex" hidden>
+              <div class="ui-term__head">
+                <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="ui-term__title">Codex · Windows / macOS</span>
+                <span class="ui-spacer"></span>
+                <button class="copy-link" type="button" data-copy-target="cmd-codex">Copy command</button>
+              </div>
+              <div class="ui-term__screen">
+                <pre><code id="cmd-codex"># 1. Get the code and install the package
+git clone {{REPO_URL}} llmcoder
+pip install ./llmcoder
+
+# 2. Copy the skill (macOS / Linux)
+cp -r llmcoder/skills/llmcoder ~/.codex/skills/llmcoder
+
+# Windows PowerShell
+Copy-Item -Recurse ./llmcoder/skills/llmcoder "$HOME\.codex\skills\llmcoder"
+
+# 3. Start the skill: type /llmcoder  (or say "use llmcoder")</code></pre>
+                <p class="install-note">The skill folder is copied by hand; a Codex plugin package is not published yet.</p>
+              </div>
+            </div>
+
+            <div class="ui ui-panel ui-term install-term" id="code-agy" role="tabpanel" aria-labelledby="tab-agy" hidden>
+              <div class="ui-term__head">
+                <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="ui-term__title">Antigravity · Windows / macOS</span>
+                <span class="ui-spacer"></span>
+                <button class="copy-link" type="button" data-copy-target="cmd-agy">Copy command</button>
+              </div>
+              <div class="ui-term__screen">
+                <pre><code id="cmd-agy"># 1. Get the code and install the package
+git clone {{REPO_URL}} llmcoder
+pip install ./llmcoder
+
+# 2. Copy the skill (macOS / Linux)
+cp -r llmcoder/skills/llmcoder ~/.agents/skills/llmcoder
+
+# Windows PowerShell
+Copy-Item -Recurse ./llmcoder/skills/llmcoder "$HOME\.agents\skills\llmcoder"
+
+# 3. Start the skill: type /llmcoder  (or say "use llmcoder")</code></pre>
+                <p class="install-note">Invoke /llmcoder (or say "use llmcoder") inside any experiment workspace.</p>
+              </div>
+            </div>
+
+            <div class="ui ui-panel ui-term install-term" id="code-pip" role="tabpanel" aria-labelledby="tab-pip" hidden>
+              <div class="ui-term__head">
+                <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="ui-term__title">Python CLI · Direct workflow</span>
+                <span class="ui-spacer"></span>
+                <button class="copy-link" type="button" data-copy-target="cmd-pip">Copy command</button>
+              </div>
+              <div class="ui-term__screen">
+                <pre><code id="cmd-pip">pip install "git+{{REPO_URL}}"
+llmcoder init study --csv chat.csv --message-col message --labels cooperation,threat
+llmcoder pii study --mask
+llmcoder serve study --port 8765</code></pre>
+                <p class="install-note">Opens http://127.0.0.1:8765 locally in your browser.</p>
+              </div>
+            </div>
+          </div></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7b. BEGINNER PROMPT -->
+  <section class="section" id="beginner" aria-labelledby="beginner-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-5 stack-4">
+          <div class="section-head">
+            <h2 id="beginner-h">New to the terminal? Paste this into your own agent</h2>
+            <p>Open Claude Code, Codex, or Antigravity in an empty folder and paste the prompt. The agent installs llmcoder, checks it offline, and then guides your first project with a small pilot and a cost estimate before anything is spent.</p>
+          </div>
+        </div>
+        <div class="span-6 start-7">
+          <div class="ui ui-panel ui-term install-term" id="code-beginner">
+            <div class="ui-term__head">
+              <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="ui-term__title">Prompt for your agent</span>
+              <span class="ui-spacer"></span>
+              <button class="copy-link" type="button" data-copy-target="cmd-beginner">Copy prompt</button>
+            </div>
+            <div class="ui-term__screen">
+              <pre><code id="cmd-beginner">Help me set up llmcoder, a tool that codes research text with AI models.
+
+1. Create a Python virtual environment in this folder and install llmcoder into it from {{REPO_URL}} (pip install "git+{{REPO_URL}}"). Also clone the repository so you can install the dev extras and run its tests.
+2. Run the offline tests only (pytest -m "not live"). They never call an AI provider. Tell me the result.
+3. Start the llmcoder skill and guide me through my first project step by step: my CSV, the codebook, a personal-data check, and a small pilot with a cost estimate shown before anything is spent.
+
+Rules: my data stays on my computer, except the messages I choose to send to the AI provider I pick. Do not upload my data anywhere else, do not run live provider calls without asking me, and never print my API keys.</code></pre>
+              <p class="install-note">Needs Python 3.11+. Your API key goes in your OS keychain, never in the chat.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 8. FAQ -->
+  <section class="section" id="faq" aria-labelledby="faq-h">
+    <div class="wrap">
+      <div class="grid grid--top">
+        <div class="span-5 stack-4">
+          <div class="section-head">
+            <h2 id="faq-h">Questions on llmcoder privacy and setup</h2>
+            <p>How API keys, research CSVs, operating systems, and offline verification work.</p>
+          </div>
+          <div class="faq-term-box">
+            <div class="ui ui-panel ui-term" data-ui="terminal-run">
+              <div class="ui-term__head">
+                <span class="ui-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span class="ui-term__title">llmcoder · offline check</span>
+                <span class="ui-meta">pytest</span>
+              </div>
+              <div class="ui-term__screen" data-term-screen>
+                <div class="ui-term__track" data-term-track>
+                  <div class="ui-term__ln ui-term__cmd"><span class="ui-term__cwd">llmcoder</span><span class="ui-term__sig">$</span><span class="ui-term__typed" data-term-cmd>pytest -m "not live" -q</span></div>
+                  <div class="ui-term__ln ui-term__log" data-term-out data-term-step><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">tests/test_create.py</span><span class="ui-term__n">chunks</span><span class="ui-term__t">pass</span></div>
+                  <div class="ui-term__ln ui-term__log" data-term-out data-term-step><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">tests/test_review.py</span><span class="ui-term__n">export</span><span class="ui-term__t">pass</span></div>
+                  <div class="ui-term__ln ui-term__log" data-term-out data-term-step><svg class="ui-term__tick" viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.4 2.8 2.8 6.2-6.4"/></svg><span class="ui-term__path">tests/test_fixwave_web.py</span><span class="ui-term__n">host, origin, token</span><span class="ui-term__t">pass</span></div>
+                  <div class="ui-term__ln ui-term__sum" data-term-out><span class="ui-term__key">Tests</span><span class="ui-term__val">offline suite</span><span class="ui-term__dim">(0 credits)</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="span-6 start-7">
+          <div class="faq">
+            <div class="faq__item">
+              <h3>Does llmcoder send data to another server?</h3>
+              <p>Your data stays on your computer except the messages you choose to send to the AI provider you pick (Anthropic, OpenAI, or Google). llmcoder itself has no server and receives nothing.</p>
+            </div>
+            <div class="faq__item">
+              <h3>Where are provider API keys stored?</h3>
+              <p>In macOS Keychain, Windows Credential Manager, or Linux Secret Service via Python <code>keyring</code>—never written into YAML or exported ZIPs.</p>
+            </div>
+            <div class="faq__item">
+              <h3>Can I test llmcoder offline without credits?</h3>
+              <p>Yes. After <code>pip install -e ".[dev]"</code> from a clone, run <code>pytest -m "not live"</code>: the offline suite never calls a provider. Estimates are shown before any run.</p>
+            </div>
+            <div class="faq__item">
+              <h3>Does llmcoder run on Windows and macOS?</h3>
+              <p>Yes. Windows 10/11 PowerShell, macOS, and Linux running Python 3.11+ are supported offline.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- CLOSING FOOTER (dealt: close-word + footer-dark) -->
+<footer class="footer closing footer--dark ground-inverse" id="close" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--word">
+      <div class="section-head--split">
+        <div>
+          <h2 id="close-h">Install the llmcoder workbench on localhost</h2>
+          <p class="t-lead">Add the package and agent skill in two minutes.</p>
+        </div>
+        <a class="btn btn--primary" href="#install">Install llmcoder</a>
+      </div>
+      <p class="close__word" aria-hidden="true">llmcoder</p>
+    </div>
+
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-4 stack-4">
+          <a class="nav__logo" href="#top">llmcoder</a>
+          <p class="footer__lede">Local LLM text coding workbench for researchers.</p>
+        </div>
+        <div class="span-2 footer__col">
+          <h3>Workbench</h3>
+          <ul>
+            <li><a href="#workbench">Disagreement review</a></li>
+            <li><a href="#demo">Screens demo</a></li>
+          </ul>
+        </div>
+        <div class="span-2 footer__col">
+          <h3>Features</h3>
+          <ul>
+            <li><a href="#features">Codebook and PII</a></li>
+            <li><a href="#features">Batch cost caps</a></li>
+          </ul>
+        </div>
+        <div class="span-2 footer__col">
+          <h3>Guarantees</h3>
+          <ul>
+            <li><a href="#security">Local 127.0.0.1</a></li>
+            <li><a href="#features">R&amp;R parity</a></li>
+          </ul>
+        </div>
+        <div class="span-2 footer__col">
+          <h3>Install</h3>
+          <ul>
+            <li><a href="#install">Agent skills</a></li>
+            <li><a href="#faq">Questions</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer__legal">
+        <span>llmcoder · Local research coding workbench · Runs on 127.0.0.1</span>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<script>
+document.addEventListener('click', async e => {
+  const btn = e.target.closest('.copy-link[data-copy-target]');
+  if (!btn) return;
+  const code = document.getElementById(btn.dataset.copyTarget);
+  if (!code) return;
+  try {
+    await navigator.clipboard.writeText(code.textContent);
+    const prev = btn.textContent;
+    btn.textContent = 'Copied';
+    setTimeout(() => { btn.textContent = prev; }, 1600);
+  } catch {
+    btn.textContent = 'Select text';
+  }
+});
+</script>
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+</body>
+</html>

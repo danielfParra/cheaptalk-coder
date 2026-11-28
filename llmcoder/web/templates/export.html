@@ -1,0 +1,99 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Export and replication package</h1>
+    <p class="subtitle">Download the final coded CSV (with review decisions applied) or assemble a replication ZIP containing only the components you select.</p>
+  </div>
+  <span class="badge mono">{{ available_runs | length }} run(s)</span>
+</div>
+
+<div class="stack">
+  {% if status_msg %}
+    <div class="alert {{ 'alert--danger' if status_err else 'alert--ok' }}">{{ status_msg }}</div>
+  {% endif %}
+
+  <div class="grid-2">
+    <section class="card" aria-labelledby="csv-export-heading">
+      <h2 id="csv-export-heading">Download coded CSV</h2>
+      <p class="hint">Aggregates selected runs into one final label per row and overlays <code>review.jsonl</code> decisions when enabled.</p>
+      <form method="post" action="/export/coded-csv" class="stack" style="gap: var(--s-3);">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {% for r in available_runs %}
+        <label class="check-row">
+          <input type="checkbox" name="runs" value="{{ r }}" checked>
+          <span class="mono">{{ r }}</span>
+        </label>
+        {% endfor %}
+        <label class="check-row">
+          <input type="checkbox" name="apply_reviews" value="1" checked>
+          <span>Apply review.jsonl overrides over model outputs</span>
+        </label>
+        <div class="btn-row">
+          <button class="btn btn--primary" type="submit">Download coded CSV</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="paper-export-heading">
+      <h2 id="paper-export-heading">Export paper-layout folder</h2>
+      <p class="hint">Writes result files in the exact <code>Results/{provider}/{project}/{strategy}/</code> folder layout expected by <code>metrics_analysis.py</code>.</p>
+      <form method="post" action="/export/paper-layout" class="stack" style="gap: var(--s-3);">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label for="paper-run">Run ID</label>
+          <select id="paper-run" name="run_id" required>
+            {% for r in available_runs %}
+            <option value="{{ r }}">{{ r }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="paper-root">Results root folder</label>
+          <input id="paper-root" type="text" name="results_root" value="{{ default_results_root }}" required aria-invalid="false">
+        </div>
+        <div class="field">
+          <label for="paper-name">Project folder name</label>
+          <input id="paper-name" type="text" name="project_name" value="{{ project_name }}" required aria-invalid="false">
+        </div>
+        <label class="check-row">
+          <input type="checkbox" name="paper" value="1">
+          <span>Strip keep-for-merge columns (exact paper schema)</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" name="overwrite" value="1">
+          <span>Overwrite existing files that do not come from this run</span>
+        </label>
+        <div class="btn-row">
+          <button class="btn btn--secondary" type="submit">Export paper layout</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <section class="card" aria-labelledby="rep-heading">
+    <h2 id="rep-heading">Replication package checklist</h2>
+    <p class="hint">Nothing is pre-selected by default. Choose explicitly which project artifacts to include in the archive. Checking <strong>Labels</strong> without <strong>Participant messages</strong> omits message text.</p>
+    <form method="post" action="/export/replication" class="stack" style="gap: var(--s-4);">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid">
+        {% for item_id, label, desc in replication_choices %}
+        <label class="check-row">
+          <input type="checkbox" name="items" value="{{ item_id }}">
+          <span>
+            <strong>{{ label }}</strong><br>
+            <span class="hint">{{ desc }}</span>
+          </span>
+        </label>
+        {% endfor %}
+      </div>
+      {% for r in available_runs %}
+      <input type="hidden" name="runs" value="{{ r }}">
+      {% endfor %}
+      <div class="btn-row">
+        <button class="btn btn--primary" type="submit">Download replication zip</button>
+      </div>
+    </form>
+  </section>
+</div>
+{% endblock %}

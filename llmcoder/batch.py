@@ -124,8 +124,12 @@ def _is_finished_run(d: Path, spec_data: dict) -> bool:
             and int(prog.get("done", 0) or 0) + int(prog.get("failed", 0) or 0) >= total)
 
 
-def measured_output_tokens(project_dir: Path, generation: GenerationConfig) -> tuple[int, str] | None:
-    """Mean output tokens/row from the most recent finished matching run with >= 20 coded rows."""
+def measured_output_tokens(project_dir: Path, generation: GenerationConfig, strategy: str | None = None,
+                           structured: bool | None = None) -> tuple[int, str] | None:
+    """Mean output tokens/row from the most recent finished matching run with >= 20 coded rows.
+
+    A run matches on model, effort, thinking and max_tokens, and (when given) strategy and structured: a
+    zero-shot pilot says little about chain-of-thought output."""
     runs_dir = Path(project_dir) / "runs"
     if not runs_dir.is_dir():
         return None
@@ -143,7 +147,11 @@ def measured_output_tokens(project_dir: Path, generation: GenerationConfig) -> t
             continue
         gen = spec_data.get("generation") or {}
         if (gen.get("model") != generation.model or gen.get("effort") != generation.effort
-                or gen.get("thinking") != generation.thinking):
+                or gen.get("thinking") != generation.thinking or gen.get("max_tokens") != generation.max_tokens):
+            continue
+        if strategy is not None and spec_data.get("strategy") != strategy:
+            continue
+        if structured is not None and bool(spec_data.get("structured")) != bool(structured):
             continue
         coded = int(usage.get("coded_rows", 0) or 0)
         out_tok = int(usage.get("output_tokens", 0) or 0)
@@ -160,8 +168,11 @@ def measured_output_tokens(project_dir: Path, generation: GenerationConfig) -> t
 
 
 def estimate_batch(spec: RunSpec, directory: Path | None = None, *,
-                   expected_output_tokens: int | None = None, on=None) -> BatchEstimate:
-    """Uncached pre-submit batch cost estimate and worst-case maximum at `max_tokens`."""
+                   expected_output_tokens: int | None = None, on=None, batch: bool = True) -> BatchEstimate:
+    """Uncached pre-submit cost estimate and worst-case maximum at `max_tokens`.
+
+    `batch=True` (default) prices at the batch rate and skips rows done in the batch result file;
+    `batch=False` prices an online run at the full rate and skips rows done in the online result file."""
     if expected_output_tokens is not None and (type(expected_output_tokens) is not int or expected_output_tokens < 1):
         raise ValueError("--expected-output-tokens must be a positive integer.")
     est_date = on if on is not None else today()
@@ -169,7 +180,8 @@ def estimate_batch(spec: RunSpec, directory: Path | None = None, *,
         raise ValueError(f"No price is known for model {spec.generation.model}.")
     if expected_output_tokens is not None:
         exp_out, source = expected_output_tokens, "--expected-output-tokens"
-    elif (measured := measured_output_tokens(spec.project_dir, spec.generation)) is not None:
+    elif (measured := measured_output_tokens(spec.project_dir, spec.generation, spec.strategy,
+                                         spec.structured)) is not None:
         exp_out, source = measured
     else:
         exp_out, source = spec.generation.max_tokens, "max_tokens"
@@ -180,7 +192,7 @@ def estimate_batch(spec: RunSpec, directory: Path | None = None, *,
     long_prompt_tier = False
     lp_spec = LONG_PROMPT.get(spec.generation.model)
     for temperature in effective_temperatures(spec):
-        done = ResultFile(directory / result_filename(temperature, batch=True), spec.label_keys,
+        done = ResultFile(directory / result_filename(temperature, batch=batch), spec.label_keys,
                           spec.dataset.keep_cols).done_ids()
         for row in spec.dataset.rows:
             if row.row_id in done:
@@ -196,10 +208,11 @@ def estimate_batch(spec: RunSpec, directory: Path | None = None, *,
     notes: list[str] = []
     if long_prompt_tier and lp_spec:
         notes.append(f"long-prompt tier applied (> {lp_spec[0]:,} input tokens)")
-    notes.extend(cost_notes(spec.generation.model, batch=True))
+    notes.extend(cost_notes(spec.generation.model, batch=batch))
+    discount = BATCH_DISCOUNT if batch else 1.0
     return BatchEstimate(
-        estimated_usd=BATCH_DISCOUNT * est_sum,
-        max_usd=BATCH_DISCOUNT * max_sum,
+        estimated_usd=discount * est_sum,
+        max_usd=discount * max_sum,
         expected_output_tokens=exp_out,
         output_source=source,
         max_tokens=spec.generation.max_tokens,

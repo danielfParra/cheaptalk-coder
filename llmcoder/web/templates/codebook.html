@@ -1,0 +1,162 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Codebook and category creation</h1>
+    <p class="subtitle">Edit <code>codebook.yaml</code> with automatic history versioning, or plan an inductive category-creation pass over all messages.</p>
+  </div>
+  {% if codebook %}
+    <span class="badge badge--ok tabular">codebook v{{ codebook.version }} ({{ codebook.categories | length }} categories)</span>
+  {% else %}
+    <span class="badge badge--warn">No codebook.yaml yet</span>
+  {% endif %}
+</div>
+
+<div class="stack">
+  {% if status_msg %}
+    <div class="alert {{ 'alert--danger' if status_err else 'alert--ok' }}">{{ status_msg }}</div>
+  {% endif %}
+
+  <section class="card" aria-labelledby="cb-editor-heading">
+    <h2 id="cb-editor-heading">Codebook editor</h2>
+    <form method="post" action="/codebook/save" class="stack" style="gap: var(--s-4);">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid">
+        <div class="field">
+          <label for="cb-overlap">Labeling mode</label>
+          <select id="cb-overlap" name="overlap">
+            <option value="multi_label" {% if not codebook or codebook.overlap == 'multi_label' %}selected{% endif %}>multi_label (categories can co-occur)</option>
+            <option value="single_label" {% if codebook and codebook.overlap == 'single_label' %}selected{% endif %}>single_label (exactly one active)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="cb-created-by">Authored via</label>
+          <select id="cb-created-by" name="created_by">
+            <option value="manual" {% if not codebook or codebook.created_by == 'manual' %}selected{% endif %}>manual</option>
+            <option value="skill" {% if codebook and codebook.created_by == 'skill' %}selected{% endif %}>skill</option>
+            <option value="api" {% if codebook and codebook.created_by == 'api' %}selected{% endif %}>api</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="cat-rows" class="stack" style="gap: var(--s-3);">
+        {% for cat in categories %}
+        <div class="cat-row">
+          <div class="field">
+            <label for="cat-name-{{ loop.index0 }}">Name (snake_case)</label>
+            <input id="cat-name-{{ loop.index0 }}" type="text" name="cat_name" value="{{ cat.name }}" required pattern="[a-z][a-z0-9_]*" aria-invalid="false">
+          </div>
+          <div class="field">
+            <label for="cat-def-{{ loop.index0 }}">Definition</label>
+            <input id="cat-def-{{ loop.index0 }}" type="text" name="cat_def" value="{{ cat.definition }}" required aria-invalid="false">
+          </div>
+          <div class="field">
+            <label for="cat-val-{{ loop.index0 }}">Values</label>
+            <input id="cat-val-{{ loop.index0 }}" type="text" name="cat_values" value="{{ cat.values | join(', ') }}" aria-invalid="false">
+          </div>
+          <button class="btn btn--secondary" type="button" onclick="this.closest('.cat-row').remove()">Remove category</button>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="field">
+        <label for="cb-rules-yaml">Inter-category rules (YAML list, optional)</label>
+        <textarea id="cb-rules-yaml" name="rules_yaml" class="mono" placeholder="- type: requires&#10;  child: suggest_safe&#10;  parent: any_suggestion">{{ rules_yaml }}</textarea>
+        <span class="hint">Supports <code>requires</code>, <code>one_of</code>, and <code>exclusive</code>.</span>
+      </div>
+
+      <div class="btn-row">
+        <button class="btn btn--primary" type="submit">Save codebook</button>
+        <button class="btn btn--secondary" type="button" onclick="llmcoderAddCatRow()">Add category row</button>
+      </div>
+    </form>
+  </section>
+
+  <div class="grid-2">
+    <section class="card" aria-labelledby="create-plan-heading">
+      <h2 id="create-plan-heading">Plan category creation (zero API cost)</h2>
+      <p class="hint">Checks local token budget over every row in <code>sendable.csv</code> with zero sampling. Conversation groups stay intact when chunked.</p>
+      <form hx-post="/codebook/create-plan" hx-target="#create-plan-out" hx-swap="innerHTML" class="stack" style="gap: var(--s-3);">
+        <div class="form-grid">
+          <div class="field">
+            <label for="plan-budget">Max input tokens per request</label>
+            <input id="plan-budget" type="number" name="max_input_tokens" value="80000" min="500" step="500" required aria-invalid="false">
+          </div>
+          <div class="field">
+            <label for="plan-group">Grouping column (optional)</label>
+            <select id="plan-group" name="group_col">
+              <option value="">None (row-by-row chunks)</option>
+              {% for col in csv_cols %}
+              <option value="{{ col }}">{{ col }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field">
+            <label for="plan-model">Model for a cost estimate (optional)</label>
+            <select id="plan-model" name="model">
+              <option value="">No estimate</option>
+              {% for m in models %}
+              <option value="{{ m }}">{{ m }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn--secondary" type="submit">Compute creation plan</button>
+        </div>
+      </form>
+      <div id="create-plan-out" style="margin-block-start: var(--s-3);"></div>
+    </section>
+
+    <section class="card" aria-labelledby="history-heading">
+      <h2 id="history-heading">Archived codebook versions</h2>
+      {% if history %}
+        <ul>
+          {% for h in history %}
+          <li class="mono">{{ h.name }}</li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="hint">Previous versions appear in <code>codebook_history/</code> automatically whenever you save an update.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <section class="card" aria-labelledby="prompt-rev-heading">
+    <h2 id="prompt-rev-heading">Prompt review and effort suggestions</h2>
+    <p class="hint">Checks assembled prompt sections and codebook rules against the bundled model guide before running a pilot.</p>
+    <form hx-post="/codebook/review-prompt" hx-target="#prompt-rev-out" hx-swap="innerHTML" class="stack" style="gap: var(--s-3);">
+      <div class="form-grid">
+        <div class="field">
+          <label for="rev-model">Target model</label>
+          <select id="rev-model" name="model">
+            {% for m in models %}
+            <option value="{{ m }}">{{ m }} ({{ models[m].provider }})</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="rev-strategy">Strategy</label>
+          <select id="rev-strategy" name="strategy">
+            {% for st in strategies %}
+            <option value="{{ st }}">{{ st }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="rev-diff">Task difficulty</label>
+          <select id="rev-diff" name="difficulty">
+            <option value="surface">surface (clear categories)</option>
+            <option value="inductive" selected>inductive (multiple themes)</option>
+            <option value="conversational">conversational (context-dependent)</option>
+          </select>
+        </div>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn--secondary" type="submit">Review prompt for model</button>
+      </div>
+    </form>
+    <div id="prompt-rev-out" style="margin-block-start: var(--s-3);"></div>
+  </section>
+</div>
+{% endblock %}

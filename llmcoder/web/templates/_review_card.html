@@ -1,0 +1,86 @@
+<article id="review-row-{{ item.row_id }}" class="card">
+  <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--s-2);">
+    <div style="display: flex; flex-wrap: wrap; gap: var(--s-2); align-items: center;">
+      <strong class="mono">Row {{ item.row_id }}</strong>
+      {% if item.game is not none %}
+        <span class="badge mono">Game {{ item.game }}</span>
+      {% endif %}
+      {% for rsn in item.reasons %}
+        <span class="badge {{ 'badge--danger' if rsn != 'disagreement' else 'badge--warn' }}">{{ rsn }}</span>
+      {% endfor %}
+    </div>
+    {% if item.review %}
+      <span class="badge badge--ok">Reviewed ({{ item.review.action }})</span>
+    {% else %}
+      <span class="badge">Needs review</span>
+    {% endif %}
+  </div>
+
+  <div class="msg-quote">{{ item.message }}</div>
+
+  {% if item.violations %}
+    <div class="alert alert--danger" style="margin-block-end: var(--s-3);">
+      <strong>Rule violations:</strong> {{ item.violations | join("; ") }}
+    </div>
+  {% endif %}
+  {% if item.error %}
+    <div class="alert alert--danger" style="margin-block-end: var(--s-3);">
+      <strong>Run error:</strong> {{ item.error }}
+    </div>
+  {% endif %}
+
+  {% if item.rater_labels %}
+  <div tabindex="0" role="region" aria-labelledby="rater-cap-{{ item.row_id }}" class="table-wrapper" style="margin-block-end: var(--s-3); max-block-size: 220px;">
+    <table>
+      <caption id="rater-cap-{{ item.row_id }}">Rater labels vs aggregated suggestion</caption>
+      <thead>
+        <tr>
+          <th>Rater</th>
+          {% for k in label_keys %}<th class="mono">{{ k }}</th>{% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for rname, vals in item.rater_labels.items() %}
+        <tr>
+          <th scope="row" class="mono">{{ rname }}</th>
+          {% for k in label_keys %}
+          <td data-label="{{ k }}" class="tabular">{{ vals.get(k, "") }}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+        <tr>
+          <th scope="row">Suggested final</th>
+          {% for k in label_keys %}
+          <td data-label="{{ k }}" class="tabular"><strong>{{ item.final_labels.get(k, "") if item.final_labels.get(k) is not none else "" }}</strong></td>
+          {% endfor %}
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% set active_vals = item.review.labels if item.review else item.final_labels %}
+  <form hx-post="/review/decide" hx-target="#review-row-{{ item.row_id }}" hx-swap="outerHTML" class="stack" style="gap: var(--s-3);">
+    <input type="hidden" name="row_id" value="{{ item.row_id }}">
+    {% for r in selected_runs %}<input type="hidden" name="runs" value="{{ r }}">{% endfor %}
+
+    <div class="form-grid">
+      {% for k in label_keys %}
+      <div class="field">
+        <label for="rev-{{ item.row_id }}-{{ k }}" class="mono">{{ k }}</label>
+        <input id="rev-{{ item.row_id }}-{{ k }}" type="number" step="any" name="label_{{ k }}" value="{{ active_vals.get(k, 0) if active_vals.get(k) is not none else 0 }}" required aria-invalid="false">
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="field">
+      <label for="rev-note-{{ item.row_id }}">Review note (optional)</label>
+      <input id="rev-note-{{ item.row_id }}" type="text" name="note" value="{{ item.review.note if item.review else '' }}" placeholder="Reason for accept or override">
+    </div>
+
+    <div class="btn-row">
+      <button class="btn btn--primary" type="submit" name="action" value="accept">Accept suggested labels</button>
+      <button class="btn btn--secondary" type="submit" name="action" value="override">Save override labels</button>
+    </div>
+  </form>
+</article>

@@ -1,0 +1,31 @@
+{% if runs %}
+<div tabindex="0" role="region" aria-labelledby="runs-table-caption" class="table-wrapper">
+  <table>
+    <caption id="runs-table-caption">Recorded runs in this project</caption>
+    <thead>
+      <tr>
+        <th>Run ID</th>
+        <th>Label / Mode</th>
+        <th>Model</th>
+        <th>Progress</th>
+        <th>Est. Cost</th>
+        <th>Batches</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in runs %}
+      <tr>
+        <th scope="row" class="mono">{{ r.run_id }}</th>
+        <td data-label="Label / Mode">{{ r.label }}</td>
+        <td data-label="Model" class="mono">{{ r.model }}</td>
+        <td data-label="Progress" class="tabular">{{ r.progress }}</td>
+        <td data-label="Est. Cost" class="tabular">{{ r.cost }}</td>
+        <td data-label="Batches">{{ r.batches }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<p class="hint">No runs recorded yet.</p>
+{% endif %}

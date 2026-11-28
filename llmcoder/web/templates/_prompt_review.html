@@ -1,0 +1,22 @@
+{% if error %}
+  <div class="alert alert--danger">{{ error }}</div>
+{% else %}
+  <div class="alert alert--ok">
+    <strong>Suggested effort:</strong>
+    <span class="mono">{{ effort_sug.effort or "default" }}</span>{% if effort_sug.thinking %} (thinking: <span class="mono">{{ effort_sug.thinking }}</span>){% endif %}{% if effort_sug.pilot_levels %} · pilot <span class="mono">{{ effort_sug.pilot_levels | join(" vs ") }}</span>{% endif %}.
+    <br><span class="hint">{{ effort_sug.reason }}</span>
+  </div>
+  {% if suggestions %}
+    <ul style="margin: var(--s-3) 0 0; padding-inline-start: 20px;">
+      {% for s in suggestions %}
+      <li style="margin-block-end: var(--s-2);">
+        <span class="badge {{ 'badge--warn' if s.severity == 'warn' else '' }}">{{ s.rule_id }}</span>
+        <strong>{{ s.message }}</strong><br>
+        <span class="hint">{{ s.suggestion }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="hint" style="margin: var(--s-2) 0 0;">No prompt issues detected for {{ effort_sug.model }} ({{ strategy }}).</p>
+  {% endif %}
+{% endif %}

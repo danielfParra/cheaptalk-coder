@@ -87,7 +87,9 @@ def test_pii_hits_block_until_accepted(tmp_path, monkeypatch, capsys):
               str(write_prompts(tmp_path / "p")), "--labels", "a,b"])
     assert cli.main(["pii", str(proj)]) == 0
     assert "0 email a@b.com" in capsys.readouterr().out
-    assert load_project(proj)["pii"] == {"scanned": True, "hits": 1, "accepted": False}
+    pii = load_project(proj)["pii"]
+    assert {k: pii[k] for k in ("scanned", "hits", "accepted")} == {"scanned": True, "hits": 1, "accepted": False}
+    assert pii["hits_digest"]
     fake(monkeypatch, 3)
     with pytest.raises(SystemExit) as e:
         cli.main(["run", str(proj), *RUN])

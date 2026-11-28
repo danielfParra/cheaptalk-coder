@@ -1,5 +1,6 @@
 """Dataset loading with the paper's row_id rule, and the sendable copy."""
 import hashlib
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,6 +25,7 @@ class Dataset:
     message_col: str
     game_col: str | None
     keep_cols: list[str]
+    sendable: bool = False  # True when rows come from a masked / row-excluded sendable copy
 
 
 def _read(path: Path) -> pd.DataFrame:
@@ -75,13 +77,47 @@ def write_sendable(dataset: Dataset, project_dir: Path) -> Path:
     """Write data/sendable.csv: row_id, message and game only (never keep columns)."""
     out_dir = Path(project_dir) / "data"
     out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / "sendable.csv"
+    write_sendable_file(dataset, out)
+    return out
+
+
+def write_sendable_file(dataset: Dataset, out: Path) -> Path:
+    """Write row_id, message and game (never keep columns) to `out`."""
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
     cols = {"row_id": [r.row_id for r in dataset.rows],
             dataset.message_col: [r.message for r in dataset.rows]}
     if dataset.game_col:
         cols[dataset.game_col] = [r.game for r in dataset.rows]
-    out = out_dir / "sendable.csv"
     pd.DataFrame(cols).to_csv(out, index=False, encoding="utf-8")
     return out
+
+
+def sendable_digest(dataset: Dataset) -> str:
+    """Hash of exactly what would be sent (row_id, message, game); identifies a masked/excluded dataset."""
+    payload = [[r.row_id, str(r.message), None if r.game is None else str(r.game)] for r in dataset.rows]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def overlay_sendable(orig: Dataset, sendable_path: Path) -> Dataset:
+    """Rows of `sendable_path` (masked text, excluded rows dropped) with keep columns from `orig`."""
+    df = pd.read_csv(sendable_path, dtype=str, keep_default_na=False)
+    by_id = {r.row_id: r for r in orig.rows}
+    rows: list[Row] = []
+    for _, rec in df.iterrows():
+        rid = int(str(rec["row_id"]).strip())
+        base = by_id.get(rid)
+        if base is None:
+            continue
+        if orig.game_col and orig.game_col in df.columns:
+            raw_game = str(rec[orig.game_col])
+            game = None if raw_game == "" else raw_game
+        else:
+            game = base.game
+        rows.append(Row(row_id=rid, message=str(rec[orig.message_col]), game=game, keep=dict(base.keep)))
+    return Dataset(rows, orig.source_path, orig.source_sha256, orig.message_col, orig.game_col,
+                   list(orig.keep_cols), sendable=True)
 
 
 def load_column(csv_path: Path, message_col: str, col: str) -> dict[int, str]:
@@ -106,4 +142,4 @@ def subset_dataset(dataset: Dataset, row_ids: list[int]) -> Dataset:
     wanted = set(row_ids)
     rows = [r for r in dataset.rows if r.row_id in wanted]
     return Dataset(rows, dataset.source_path, dataset.source_sha256,
-                   dataset.message_col, dataset.game_col, list(dataset.keep_cols))
+                   dataset.message_col, dataset.game_col, list(dataset.keep_cols), sendable=dataset.sendable)

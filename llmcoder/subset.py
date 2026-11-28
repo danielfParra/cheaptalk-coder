@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import re
 import random
 from pathlib import Path
 
@@ -93,10 +94,27 @@ def coded_row_ids_for_exclude(excl_dir: Path) -> set[int]:
                     f"Cannot exclude run {excl_dir.name}: batch {meta['batch_id']} is still "
                     f"{meta.get('status')} (uncollected). Run `llmcoder collect` first."
                 )
-    done: set[int] = set()
+    from llmcoder.run import is_run_locked
+
+    if is_run_locked(excl_dir):
+        raise ValueError(f"Cannot exclude run {excl_dir.name}: it is still running, so the rows it has coded "
+                         "so far are not final. Wait for it to finish (llmcoder status), then try again.")
+    # A row counts as coded only when it is done at EVERY temperature of that run (online or batch file):
+    # a row done at T=0 but failed at T=1 must stay in the rest-run.
+    spec = json.loads((excl_dir / "spec.json").read_text(encoding="utf-8"))
+    gen = spec.get("generation") or {}
+    try:
+        from llmcoder.catalog import GenerationConfig
+        allows_temp = GenerationConfig(**gen).allows_temperature
+    except (TypeError, KeyError, ValueError):
+        allows_temp = True
+    temps = spec.get("temperatures") or [None]
+    tokens = ["default"] if not allows_temp else [("default" if t is None else str(t)) for t in dict.fromkeys(temps)]
+    per_token: dict[str, set[int]] = {t: set() for t in tokens}
     for p in sorted(excl_dir.glob("results_line*_modeuser.csv")):
-        if p.stat().st_size == 0:
+        m = re.fullmatch(r"results_line(?:_batch)?_temp(.+)_modeuser\.csv", p.name)
+        if m is None or m.group(1) not in per_token or p.stat().st_size == 0:
             continue
         df = pd.read_csv(p, usecols=["row_id"])
-        done.update(int(x) for x in df["row_id"].dropna())
-    return done
+        per_token[m.group(1)].update(int(x) for x in df["row_id"].dropna())
+    return set.intersection(*per_token.values()) if per_token else set()

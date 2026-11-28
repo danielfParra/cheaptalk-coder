@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Inter-rater agreement</h1>
+    <p class="subtitle">Nominal Krippendorff's alpha, percent agreement, and mean Cohen's kappa across result files (reusing the paper pipeline metrics).</p>
+  </div>
+  {% if selected_runs %}
+    <a class="btn btn--secondary" href="/review?{% for r in selected_runs %}runs={{ r }}{% if not loop.last %}&{% endif %}{% endfor %}">Review flagged messages</a>
+  {% endif %}
+</div>
+
+<div class="stack">
+  <section class="card" aria-labelledby="ag-select-heading">
+    <h2 id="ag-select-heading">Select runs to compare</h2>
+    {% if available_runs %}
+    <form method="get" action="/agreement" class="stack" style="gap: var(--s-3);">
+      <div class="form-grid">
+        {% for r in available_runs %}
+        <label class="check-row">
+          <input type="checkbox" name="runs" value="{{ r }}" {% if r in selected_runs %}checked{% endif %}>
+          <span class="mono">{{ r }}</span>
+        </label>
+        {% endfor %}
+      </div>
+      <div class="btn-row">
+        <button class="btn btn--primary" type="submit">Compute agreement</button>
+      </div>
+    </form>
+    {% else %}
+      <p class="hint">No completed runs with result CSVs found yet.</p>
+    {% endif %}
+  </section>
+
+  {% if saved_path %}
+  <div class="alert alert--ok">Saved agreement table to <code>{{ saved_path }}</code>.</div>
+  {% endif %}
+  {% if error %}
+  <div class="alert alert--danger">{{ error }}</div>
+  {% endif %}
+
+  {% if table_rows %}
+  <section class="card" aria-labelledby="ag-table-heading">
+    <div style="display: flex; justify-content: space-between; align-items: center; gap: var(--s-3); margin-block-end: var(--s-3);">
+      <h2 id="ag-table-heading" style="margin: 0;">Per-category metrics</h2>
+      <form method="post" action="/agreement/save">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {% for r in selected_runs %}
+        <input type="hidden" name="runs" value="{{ r }}">
+        {% endfor %}
+        <button class="btn btn--secondary" type="submit">Save agreement.csv</button>
+      </form>
+    </div>
+
+    <div tabindex="0" role="region" aria-labelledby="ag-caption" class="table-wrapper">
+      <table>
+        <caption id="ag-caption">Agreement across {{ rater_count }} result file(s)</caption>
+        <thead>
+          <tr>
+            <th>Category</th>
+            <th>Items</th>
+            <th>Krippendorff alpha</th>
+            <th>Percent agreement</th>
+            <th>Cohen kappa mean</th>
+            <th>Note</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in table_rows %}
+          <tr>
+            <th scope="row" class="mono">{{ row.label }}</th>
+            <td data-label="Items" class="tabular">{{ row.n_items }}</td>
+            <td data-label="Krippendorff alpha" class="tabular">{{ row.alpha }}</td>
+            <td data-label="Percent agreement" class="tabular">{{ row.percent }}</td>
+            <td data-label="Cohen kappa mean" class="tabular">{{ row.kappa }}</td>
+            <td data-label="Note">{{ row.note }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

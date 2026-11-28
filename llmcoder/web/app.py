@@ -1,0 +1,844 @@
+"""Localhost FastAPI + Jinja2 + htmx workbench for llmcoder (`llmcoder serve`)."""
+from __future__ import annotations
+
+import hmac
+import json
+import math
+import os
+from pathlib import Path
+import secrets
+import threading
+from urllib.parse import urlsplit
+import webbrowser
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+import uvicorn
+import yaml
+
+from llmcoder.agreement import agreement_table, write_agreement
+from llmcoder.batch import submit_batch
+from llmcoder.catalog import MODELS
+from llmcoder.codebook import Category, Codebook, CodebookError, Rule, codebook_history, load_codebook, write_codebook
+from llmcoder.create import estimate_creation, load_create_prompt, load_instructions, plan_chunks
+from llmcoder.dataset import csv_columns, load_column
+from llmcoder.export import paper_layout
+from llmcoder.guidance import review_prompt, suggest_effort
+from llmcoder.keys import get_key
+from llmcoder.paper_results import PAPER_RESULTS, PAPER_RESULTS_DATE, format_paper_results_markdown
+from llmcoder.pii import hits_digest, scan as pii_scan
+from llmcoder.preflight import GuardError, estimate_specs, guard_run
+from llmcoder.prices import PRICES, price_for
+from llmcoder.project import (
+    apply_pii_actions,
+    check_prompts_fresh,
+    codebook_sha256,
+    load_project,
+    load_project_dataset,
+    load_project_sections,
+    load_sendable_dataset,
+    save_project,
+)
+from llmcoder.prompt import CODE_ORDER, MANUSCRIPT_ORDER, STRATEGY_FOLDERS, assemble_prompt
+from llmcoder.providers import sdk_client
+from llmcoder.redact import redact
+from llmcoder.review import (
+    ReviewDecision,
+    collect_flagged_rows,
+    export_coded_csv,
+    export_replication_package,
+    save_review,
+)
+from llmcoder.run import (
+    RunSpec,
+    acquire_lock,
+    check_run_id,
+    effective_temperatures,
+    run_id as compute_run_id,
+    save_spec,
+    start_background,
+    write_manifest,
+)
+from llmcoder.subset import sample_row_ids
+from llmcoder.dataset import subset_dataset
+
+_WEB_DIR = Path(__file__).resolve().parent
+
+def _csrf_context(request: Request) -> dict:
+    return {"csrf_token": request.app.state.csrf_token}
+
+
+_TEMPLATES = Jinja2Templates(directory=str(_WEB_DIR / "templates"), context_processors=[_csrf_context])
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+_STATE_CHANGING = {"POST", "PUT", "DELETE", "PATCH"}
+
+_REPLICATION_CHOICES = [
+    ("codebook", "Codebook & history", "codebook.yaml and archived codebook_history/*.yaml files."),
+    ("manifests", "Run manifests & usage", "Model versions, parameters, prompts, and token usage JSONs."),
+    ("prompts", "Prompts & instructions", "prompts/ sections and instructions/ files."),
+    ("labels", "Per-run labels (by row_id)", "Coded labels per run (omits message text unless Messages is checked)."),
+    ("agreement", "Agreement metrics", "agreement/agreement.csv (generated from selected runs if needed)."),
+    ("reviews", "Review decisions", "review.jsonl with researcher accept/override decisions."),
+    ("decisions", "Project decisions.md", "Human-readable setup decision log if present."),
+    ("messages", "Participant messages", "data/sendable.csv and original_message columns in result CSVs."),
+]
+
+
+def _list_instruction_files(project_dir: Path) -> list[str]:
+    inst_dir = project_dir / "instructions"
+    if not inst_dir.is_dir():
+        return []
+    return sorted(
+        p.name for p in inst_dir.iterdir() if p.is_file() and p.suffix.lower() in {".txt", ".md"}
+    )
+
+
+def _available_run_ids(project_dir: Path, *, require_results: bool = True) -> list[str]:
+    runs_dir = project_dir / "runs"
+    if not runs_dir.is_dir():
+        return []
+    out: list[str] = []
+    for d in sorted(runs_dir.iterdir(), key=lambda p: p.name):
+        if not d.is_dir():
+            continue
+        if require_results and not list(d.glob("results_line*_modeuser.csv")):
+            continue
+        out.append(d.name)
+    return out
+
+
+def _run_table_rows(project_dir: Path) -> list[dict]:
+    rows: list[dict] = []
+    for rid in _available_run_ids(project_dir, require_results=False):
+        rdir = project_dir / "runs" / rid
+        label = model = progress_str = cost_str = batches_str = "-"
+        if (rdir / "spec.json").exists():
+            try:
+                sp = json.loads((rdir / "spec.json").read_text(encoding="utf-8"))
+                label = f"{sp.get('run_label', '')} / {'batch' if sp.get('batch') else 'online'}"
+                model = (sp.get("generation") or {}).get("model", "-")
+            except ValueError:
+                pass
+        elif (rdir / "manifest.json").exists():
+            try:
+                mf = json.loads((rdir / "manifest.json").read_text(encoding="utf-8"))
+                label = mf.get("mode", "create")
+                gens = mf.get("generations") or []
+                if gens:
+                    model = gens[0].get("model", "-")
+            except ValueError:
+                pass
+        if (rdir / "progress.json").exists():
+            try:
+                pr = json.loads((rdir / "progress.json").read_text(encoding="utf-8"))
+                progress_str = f"{pr.get('done', 0)}/{pr.get('total', 0)} (failed {pr.get('failed', 0)})"
+                if pr.get("capped"):
+                    progress_str += " [capped]"
+            except ValueError:
+                pass
+        if (rdir / "usage.json").exists():
+            try:
+                us = json.loads((rdir / "usage.json").read_text(encoding="utf-8"))
+                cost_str = f"${float(us.get('est_cost_usd', 0.0)):.4f}"
+            except ValueError:
+                pass
+        bdir = rdir / "batches"
+        if bdir.is_dir():
+            metas = []
+            for bp in sorted(bdir.glob("*.json")):
+                try:
+                    m = json.loads(bp.read_text(encoding="utf-8"))
+                    metas.append(f"{m.get('batch_id', '?')} ({m.get('status', '?')})")
+                except ValueError:
+                    pass
+            if metas:
+                batches_str = ", ".join(metas)
+        rows.append(
+            {
+                "run_id": rid,
+                "label": label,
+                "model": model,
+                "progress": progress_str,
+                "cost": cost_str,
+                "batches": batches_str,
+            }
+        )
+    return rows
+
+
+def _parse_values_list(raw: str) -> list[int | float]:
+    vals: list[int | float] = []
+    for part in raw.split(","):
+        s = part.strip()
+        if not s:
+            continue
+        f = float(s)
+        vals.append(int(f) if f.is_integer() else f)
+    return vals
+
+
+def _parse_temps(raw: str) -> list[float]:
+    out: list[float] = []
+    for part in raw.split(","):
+        s = part.strip()
+        if not s:
+            continue
+        v = float(s)
+        out.append(int(v) if v.is_integer() else v)
+    return out
+
+
+def _base_ctx(project_dir: Path, title: str, active_tab: str) -> dict:
+    return {
+        "title": title,
+        "active_tab": active_tab,
+        "project_name": project_dir.name,
+    }
+
+
+def _hosts_for(port: int) -> set[str]:
+    return {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+
+
+def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
+    """Create the FastAPI application bound to `project_dir`.
+
+    Protection (the server holds API keys and serves research data): only loopback `Host` headers are
+    served (blocks DNS rebinding); a state-changing request must carry a loopback Origin/Referer when it
+    has one, and the per-session CSRF token (header `X-CSRF-Token` or form field `csrf_token`)."""
+    project_dir = Path(project_dir).resolve()
+    allowed_hosts = _hosts_for(port)
+    allowed_origins = {f"http://{h}" for h in allowed_hosts}
+
+    async def csrf_guard(request: Request) -> None:
+        if request.method not in _STATE_CHANGING:
+            return
+        supplied = request.headers.get("x-csrf-token")
+        if supplied is None:
+            form = await request.form()
+            supplied = str(form.get("csrf_token") or "")
+        if not hmac.compare_digest(supplied.encode(), request.app.state.csrf_token.encode()):
+            raise HTTPException(status_code=403, detail="Missing or invalid CSRF token. Reload the page.")
+
+    app = FastAPI(title="llmcoder local workbench", dependencies=[Depends(csrf_guard)])
+    app.state.csrf_token = secrets.token_urlsafe(32)
+
+    @app.middleware("http")
+    async def loopback_only(request: Request, call_next):
+        if request.headers.get("host", "").lower() not in allowed_hosts:
+            return PlainTextResponse("Forbidden: unexpected Host header.", status_code=403)
+        if request.method in _STATE_CHANGING:
+            origin = request.headers.get("origin")
+            if origin is not None and origin not in allowed_origins:
+                return PlainTextResponse("Forbidden: cross-origin request.", status_code=403)
+            referer = request.headers.get("referer")
+            if referer:
+                parts = urlsplit(referer)
+                if f"{parts.scheme}://{parts.netloc}" not in allowed_origins:
+                    return PlainTextResponse("Forbidden: cross-origin request.", status_code=403)
+        return await call_next(request)
+
+    app.mount("/static", StaticFiles(directory=str(_WEB_DIR / "static")), name="static")
+
+    # ---------------------------------------------------------------- Screen 1: Data & PII
+    @app.get("/", response_class=HTMLResponse)
+    async def screen_data(request: Request):
+        cfg = load_project(project_dir)
+        ds = load_sendable_dataset(project_dir, cfg)
+        ctx = {
+            **_base_ctx(project_dir, "Project & Data", "data"),
+            "cfg": cfg,
+            "total_rows": len(ds.rows),
+            "preview_rows": ds.rows[:50],
+            "instruction_files": _list_instruction_files(project_dir),
+            "hits": [],
+            "notice": "",
+        }
+        return _TEMPLATES.TemplateResponse(request, "data.html", ctx)
+
+    @app.post("/data/pii-scan", response_class=HTMLResponse)
+    async def data_pii_scan(request: Request):
+        cfg = load_project(project_dir)
+        ds = load_sendable_dataset(project_dir, cfg)
+        texts = {r.row_id: str(r.message) if r.game is None else f"{r.message}\n{r.game}" for r in ds.rows}
+        hits = pii_scan(texts)
+        cfg["pii"] = {**cfg["pii"], "scanned": True, "hits": len(hits), "hits_digest": hits_digest(hits),
+                      "accepted": False}
+        save_project(project_dir, cfg)
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "_pii_status.html",
+            {"cfg": cfg, "hits": hits, "notice": f"Scan complete: {len(hits)} hit(s) found."},
+        )
+
+    @app.post("/data/pii-mask", response_class=HTMLResponse)
+    async def data_pii_mask(request: Request):
+        hits = apply_pii_actions(project_dir, mask=True)
+        cfg = load_project(project_dir)
+        msg = "Masked personal data in data/sendable.csv only (original CSV unchanged)."
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "_pii_status.html",
+            {"cfg": cfg, "hits": hits, "notice": msg},
+        )
+
+    @app.post("/data/pii-accept", response_class=HTMLResponse)
+    async def data_pii_accept(request: Request):
+        cfg = load_project(project_dir)
+        if not cfg["pii"].get("scanned"):
+            return HTMLResponse('<div class="alert alert--danger">Run personal-data scan first.</div>', status_code=400)
+        cfg["pii"]["accepted"] = True
+        save_project(project_dir, cfg)
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "_pii_status.html",
+            {"cfg": cfg, "hits": [], "notice": "Personal-data hits acknowledged; runs unlocked."},
+        )
+
+    @app.post("/data/instructions", response_class=HTMLResponse)
+    async def data_instructions_add(request: Request):
+        form = await request.form()
+        raw_name = Path(str(form.get("filename") or "").strip()).name
+        content = str(form.get("content") or "").strip()
+        if not raw_name or Path(raw_name).suffix.lower() not in {".txt", ".md"}:
+            return HTMLResponse(
+                '<div class="alert alert--danger">File name must end in .txt or .md.</div>', status_code=400
+            )
+        if not content:
+            return HTMLResponse('<div class="alert alert--danger">Instruction text cannot be empty.</div>', status_code=400)
+        inst_dir = project_dir / "instructions"
+        inst_dir.mkdir(parents=True, exist_ok=True)
+        (inst_dir / raw_name).write_text(content + "\n", encoding="utf-8")
+        return HTMLResponse(f'<div class="alert alert--ok">Saved <span class="mono">{raw_name}</span>. Reload to see it in the list.</div>')
+
+    # ---------------------------------------------------------------- Screen 2: Codebook & Creation Plan
+    def _codebook_ctx(project_dir: Path, status_msg: str = "", status_err: bool = False) -> dict:
+        cfg = load_project(project_dir)
+        cb = load_codebook(project_dir) if (project_dir / "codebook.yaml").exists() else None
+        if cb is not None:
+            cats = cb.categories
+            rules_yaml = (
+                yaml.safe_dump(
+                    [
+                        (
+                            {"type": r.type, "child": r.child, "parent": r.parent}
+                            if r.type == "requires"
+                            else {
+                                "type": r.type,
+                                "categories": list(r.categories),
+                                **({"when": r.when} if r.when is not None else {}),
+                            }
+                        )
+                        for r in cb.rules
+                    ],
+                    sort_keys=False,
+                )
+                if cb.rules
+                else ""
+            )
+        else:
+            cats = [Category(name=k, definition=f"Coding category for {k}.") for k in cfg["label_keys"]]
+            rules_yaml = ""
+        csv_cols = csv_columns(Path(cfg["csv_path"]))
+        return {
+            **_base_ctx(project_dir, "Codebook", "codebook"),
+            "codebook": cb,
+            "categories": cats,
+            "rules_yaml": rules_yaml,
+            "csv_cols": csv_cols,
+            "history": codebook_history(project_dir),
+            "models": MODELS,
+            "strategies": sorted(STRATEGY_FOLDERS),
+            "status_msg": status_msg,
+            "status_err": status_err,
+        }
+
+    @app.get("/codebook", response_class=HTMLResponse)
+    async def screen_codebook(request: Request):
+        return _TEMPLATES.TemplateResponse(request, "codebook.html", _codebook_ctx(project_dir))
+
+    @app.post("/codebook/save", response_class=HTMLResponse)
+    async def codebook_save(request: Request):
+        form = await request.form()
+        overlap = str(form.get("overlap") or "multi_label")
+        created_by = str(form.get("created_by") or "manual")
+        names = [str(x).strip() for x in form.getlist("cat_name")]
+        defs = [str(x).strip() for x in form.getlist("cat_def")]
+        vals_raw = [str(x).strip() for x in form.getlist("cat_values")]
+        rules_text = str(form.get("rules_yaml") or "").strip()
+
+        existing_map = {}
+        if (project_dir / "codebook.yaml").exists():
+            try:
+                existing_map = {c.name: c for c in load_codebook(project_dir).categories}
+            except CodebookError:
+                pass
+
+        try:
+            cats: list[Category] = []
+            for n, d, vraw in zip(names, defs, vals_raw):
+                if not n and not d:
+                    continue
+                prev = existing_map.get(n)
+                vals = _parse_values_list(vraw or "0, 1")
+                cats.append(
+                    Category(
+                        name=n,
+                        definition=d,
+                        use_when=prev.use_when if prev else "",
+                        do_not_use_when=prev.do_not_use_when if prev else "",
+                        examples=prev.examples if prev else [],
+                        values=vals,
+                    )
+                )
+            rules: list[Rule] = []
+            if rules_text:
+                loaded_rules = yaml.safe_load(rules_text)
+                if not isinstance(loaded_rules, list):
+                    raise ValueError("Rules YAML must be a list of rule mappings.")
+                for r in loaded_rules:
+                    if not isinstance(r, dict):
+                        raise ValueError("Each rule must be a mapping.")
+                    rules.append(
+                        Rule(
+                            type=str(r.get("type") or ""),
+                            child=r.get("child"),
+                            parent=r.get("parent"),
+                            categories=list(r.get("categories") or []),
+                            when=r.get("when"),
+                        )
+                    )
+            cb = Codebook(categories=cats, overlap=overlap, rules=rules, created_by=created_by)
+            write_codebook(project_dir, cb)
+            return _TEMPLATES.TemplateResponse(
+                request,
+                "codebook.html",
+                _codebook_ctx(project_dir, f"Saved codebook v{cb.version} ({len(cb.categories)} categories)."),
+            )
+        except (CodebookError, ValueError, yaml.YAMLError) as exc:
+            return _TEMPLATES.TemplateResponse(
+                request,
+                "codebook.html",
+                _codebook_ctx(project_dir, str(exc), status_err=True),
+                status_code=400,
+            )
+
+    @app.post("/codebook/create-plan", response_class=HTMLResponse)
+    async def codebook_create_plan(request: Request):
+        form = await request.form()
+        cfg = load_project(project_dir)
+        ds = load_sendable_dataset(project_dir, cfg)
+        try:
+            max_in = int(str(form.get("max_input_tokens") or "80000").strip())
+            group_col = str(form.get("group_col") or "").strip() or None
+            group_vals = (
+                load_column(Path(cfg["csv_path"]), cfg["message_col"], group_col) if group_col else None
+            )
+            pdir = project_dir / cfg["prompts_dir"] if cfg.get("prompts_dir") else project_dir / "prompts"
+            prompt = load_create_prompt(pdir if pdir.is_dir() else None, instructions=load_instructions(project_dir))
+            plan = plan_chunks(ds, prompt, max_input_tokens=max_in, group_values=group_vals)
+            est_line = ""
+            model = str(form.get("model") or "").strip()
+            if model:  # dollar estimate before any call (creation itself runs from the CLI or the agent)
+                from llmcoder.cli import resolve_generation
+
+                est_line = estimate_creation(plan, prompt, resolve_generation(model, None, None, [], None)).line()
+            return _TEMPLATES.TemplateResponse(
+                request, "_create_plan.html", {"plan": plan, "error": "", "est_line": est_line}
+            )
+        except (ValueError, KeyError, FileNotFoundError, SystemExit) as exc:
+            return _TEMPLATES.TemplateResponse(
+                request, "_create_plan.html", {"plan": None, "error": str(exc)[:300]}, status_code=400
+            )
+
+    @app.post("/codebook/review-prompt", response_class=HTMLResponse)
+    async def codebook_review_prompt(request: Request):
+        form = await request.form()
+        model = str(form.get("model") or "").strip()
+        strategy = str(form.get("strategy") or "zero-shot").strip()
+        difficulty = str(form.get("difficulty") or "inductive").strip()
+        try:
+            cfg = load_project(project_dir)
+            sections = load_project_sections(project_dir, cfg)
+            order = CODE_ORDER if cfg.get("section_order", "code") == "code" else MANUSCRIPT_ORDER
+            prompt_text = assemble_prompt(sections, strategy, order=order)
+            cb = load_codebook(project_dir) if (project_dir / "codebook.yaml").exists() else None
+            effort_sug = suggest_effort(model, difficulty)
+            suggestions = review_prompt(prompt_text, model=model, strategy=strategy, codebook=cb)
+            return _TEMPLATES.TemplateResponse(
+                request,
+                "_prompt_review.html",
+                {"error": "", "effort_sug": effort_sug, "suggestions": suggestions, "strategy": strategy},
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            return _TEMPLATES.TemplateResponse(
+                request,
+                "_prompt_review.html",
+                {"error": str(exc), "effort_sug": None, "suggestions": [], "strategy": strategy},
+                status_code=400,
+            )
+
+    # ---------------------------------------------------------------- Screen 3: Run Setup & Live Progress
+    def _build_run_specs_from_form(form) -> tuple[list[RunSpec], bool]:
+        from llmcoder.cli import resolve_generation
+
+        cfg = load_project(project_dir)
+        ds = load_sendable_dataset(project_dir, cfg)
+        check_prompts_fresh(project_dir, cfg, use_existing=bool(form.get("use_existing_prompts")))
+        sections = load_project_sections(project_dir, cfg)
+        cb_sha = codebook_sha256(project_dir)
+        model = str(form.get("model") or "").strip()
+        strategy = str(form.get("strategy") or "zero-shot").strip()
+        effort = str(form.get("effort") or "").strip() or None
+        thinking = str(form.get("thinking") or "").strip() or None
+        temps = _parse_temps(str(form.get("temps") or ""))
+        runs_count = int(str(form.get("runs_count") or "1").strip())
+        if runs_count < 1:
+            raise ValueError("Repeated runs must be at least 1.")
+        sample_raw = str(form.get("sample_n") or "").strip()
+        cap_raw = str(form.get("cap_usd") or "").strip()
+        cap = float(cap_raw) if cap_raw else None
+        if cap is not None and price_for(model, prices=PRICES) is None:
+            raise ValueError(f"Cannot enforce cost cap: no price known for model {model}.")
+
+        generation = resolve_generation(model, effort, thinking, temps)
+        batch = bool(form.get("batch"))
+        structured = bool(form.get("structured"))
+        row_ids = None
+        if sample_raw:
+            n = int(sample_raw)
+            row_ids = sample_row_ids([r.row_id for r in ds.rows], n, seed=42)
+            ds = subset_dataset(ds, row_ids)
+
+        eff_temps = temps or [None]
+        section_order = cfg.get("section_order", "code")
+        specs = [
+            RunSpec(
+                project_dir=project_dir,
+                dataset=ds,
+                sections=sections,
+                strategy=strategy,
+                label_keys=cfg["label_keys"],
+                generation=generation,
+                temperatures=eff_temps,
+                run_label=f"run-{i}",
+                batch=batch,
+                structured=structured,
+                cost_cap_usd=cap,
+                label_aliases=cfg.get("label_aliases"),
+                section_order=section_order,
+                row_ids=row_ids,
+                codebook_sha256=cb_sha,
+            )
+            for i in range(1, runs_count + 1)
+        ]
+        return specs, batch
+
+    @app.get("/runs", response_class=HTMLResponse)
+    async def screen_runs(request: Request):
+        cfg = load_project(project_dir)
+        ds = load_sendable_dataset(project_dir, cfg)  # what would be sent, not the original row count
+        pii = cfg["pii"]
+        pii_ok = bool(pii.get("scanned")) and not (pii.get("hits") and not pii.get("accepted"))
+        ctx = {
+            **_base_ctx(project_dir, "Runs", "runs"),
+            "cfg": cfg,
+            "total_rows": len(ds.rows),
+            "pii_ok": pii_ok,
+            "models": MODELS,
+            "strategies": sorted(STRATEGY_FOLDERS),
+            "runs": _run_table_rows(project_dir),
+            "paper_results": PAPER_RESULTS,
+            "paper_results_date": PAPER_RESULTS_DATE,
+            "paper_results_note": format_paper_results_markdown(),
+        }
+        return _TEMPLATES.TemplateResponse(request, "runs.html", ctx)
+
+    @app.get("/runs/fragment", response_class=HTMLResponse)
+    async def runs_fragment(request: Request):
+        return _TEMPLATES.TemplateResponse(request, "_runs_table.html", {"runs": _run_table_rows(project_dir)})
+
+    def _estimate_ctx(pf, specs) -> dict:
+        return {
+            "estimated_usd": pf.est_total,
+            "max_usd": pf.max_total,
+            "rows": pf.rows,
+            "runs_count": pf.runs_count,
+            "batch": pf.batch,
+            "notes": pf.notes,
+            "cap": pf.cap,
+            "needs_confirm": pf.needs_confirm,
+            "over_cap": pf.over_cap,
+            "priced": pf.priced,
+        }
+
+    @app.post("/runs/estimate", response_class=HTMLResponse)
+    async def runs_estimate(request: Request):
+        form = await request.form()
+        try:
+            specs, batch = _build_run_specs_from_form(form)
+            pf = estimate_specs(specs, batch=batch, cap=specs[0].cost_cap_usd)
+            return _TEMPLATES.TemplateResponse(
+                request, "_estimate.html", {"est": _estimate_ctx(pf, specs), "started_msg": "", "error": ""}
+            )
+        except (SystemExit, ValueError, FileNotFoundError, KeyError) as exc:
+            return _TEMPLATES.TemplateResponse(
+                request, "_estimate.html", {"est": None, "started_msg": "", "error": str(exc)[:300]}, status_code=400
+            )
+
+    @app.post("/runs/start", response_class=HTMLResponse)
+    async def runs_start(request: Request):
+        form = await request.form()
+        key = None
+        try:
+            cfg = load_project(project_dir)
+            specs, batch = _build_run_specs_from_form(form)
+            # the same guards as `llmcoder run`: PII gate, cap, estimate vs cap, maximum + confirm,
+            # duplicate-submit and run lock. Nothing is written or sent before they pass.
+            guard_run(project_dir, cfg, specs, batch=batch, cap=specs[0].cost_cap_usd,
+                      yes=bool(form.get("confirm")), web=True)
+            provider = specs[0].generation.spec.provider
+            key = get_key(provider)
+            started: list[str] = []
+            client = sdk_client(provider, key) if batch else None
+            for spec in specs:
+                rid = compute_run_id(spec)
+                rdir = project_dir / "runs" / rid
+                with acquire_lock(rdir):  # never overwrite the spec of a live worker
+                    save_spec(spec, rdir / "spec.json")
+                    write_manifest(spec, rdir)
+                if batch:
+                    for t in effective_temperatures(spec):
+                        bid = submit_batch(spec, t, client)
+                        started.append(f"{rid} (batch {bid})")
+                else:
+                    pid = start_background(rdir / "spec.json", env={**os.environ, f"LLMCODER_KEY_{provider.upper()}": key})
+                    started.append(f"{rid} (PID {pid})")
+            return _TEMPLATES.TemplateResponse(
+                request,
+                "_estimate.html",
+                {"est": None, "started_msg": "Started: " + ", ".join(started), "error": ""},
+            )
+        except (Exception, SystemExit) as exc:  # shown to the user: never raw (an SDK error may echo a key or request)
+            return _TEMPLATES.TemplateResponse(
+                request, "_estimate.html",
+                {"est": None, "started_msg": "", "error": redact(str(exc) or type(exc).__name__, key)[:300]},
+                status_code=400,
+            )
+
+    # ---------------------------------------------------------------- Screen 4: Agreement
+    def _agreement_context(project_dir: Path, selected_runs: list[str], saved_path: str = ""):
+        cfg = load_project(project_dir)
+        avail = _available_run_ids(project_dir)
+        chosen = [r for r in selected_runs if r in avail] if selected_runs else avail
+        files: dict[str, Path] = {}
+        for rid in chosen:
+            for p in sorted((project_dir / "runs" / rid).glob("results_line*_modeuser.csv")):
+                files[f"{rid}/{p.name}"] = p
+        table_rows: list[dict] = []
+        err = ""
+        if len(files) >= 2:
+            df = agreement_table(files, cfg["label_keys"])
+            for _, row in df.iterrows():
+                def _fmt(v):
+                    return "-" if (v is None or (isinstance(v, float) and math.isnan(v))) else f"{float(v):.4f}"
+                table_rows.append(
+                    {
+                        "label": row["label"],
+                        "n_items": int(row["n_items"]),
+                        "alpha": _fmt(row["krippendorff_alpha"]),
+                        "percent": _fmt(row["percent_agreement"]),
+                        "kappa": _fmt(row["cohen_kappa_mean"]),
+                        "note": row["note"] or "",
+                    }
+                )
+        elif chosen:
+            err = "Need at least 2 result CSV files (multiple runs, temperatures, or models) to compute agreement."
+        return {
+            **_base_ctx(project_dir, "Agreement", "agreement"),
+            "available_runs": avail,
+            "selected_runs": chosen,
+            "rater_count": len(files),
+            "table_rows": table_rows,
+            "saved_path": saved_path,
+            "error": err,
+        }
+
+    @app.get("/agreement", response_class=HTMLResponse)
+    async def screen_agreement(request: Request, runs: list[str] = Query(default=[])):
+        return _TEMPLATES.TemplateResponse(request, "agreement.html", _agreement_context(project_dir, runs))
+
+    @app.post("/agreement/save", response_class=HTMLResponse)
+    async def agreement_save(request: Request):
+        form = await request.form()
+        runs = [str(r) for r in form.getlist("runs")]
+        cfg = load_project(project_dir)
+        avail = _available_run_ids(project_dir)
+        chosen = [r for r in runs if r in avail] or avail
+        files: dict[str, Path] = {}
+        for rid in chosen:
+            for p in sorted((project_dir / "runs" / rid).glob("results_line*_modeuser.csv")):
+                files[f"{rid}/{p.name}"] = p
+        df = agreement_table(files, cfg["label_keys"])
+        out = write_agreement(df, project_dir / "agreement")
+        return _TEMPLATES.TemplateResponse(
+            request, "agreement.html", _agreement_context(project_dir, chosen, saved_path=str(out))
+        )
+
+    # ---------------------------------------------------------------- Screen 5: Flagged Review
+    @app.get("/review", response_class=HTMLResponse)
+    async def screen_review(request: Request, runs: list[str] = Query(default=[])):
+        cfg = load_project(project_dir)
+        avail = _available_run_ids(project_dir)
+        chosen = [r for r in runs if r in avail] if runs else avail
+        flagged = collect_flagged_rows(project_dir, chosen)
+        reviewed_count = sum(1 for item in flagged if item.review is not None)
+        ctx = {
+            **_base_ctx(project_dir, "Review", "review"),
+            "available_runs": avail,
+            "selected_runs": chosen,
+            "label_keys": list(cfg["label_keys"]),
+            "flagged": flagged,
+            "reviewed_count": reviewed_count,
+        }
+        return _TEMPLATES.TemplateResponse(request, "review.html", ctx)
+
+    @app.post("/review/decide", response_class=HTMLResponse)
+    async def review_decide(request: Request):
+        form = await request.form()
+        cfg = load_project(project_dir)
+        label_keys = list(cfg["label_keys"])
+        row_id = int(str(form.get("row_id") or "-1"))
+        action = str(form.get("action") or "accept")
+        note = str(form.get("note") or "")
+        runs = [str(r) for r in form.getlist("runs")] or _available_run_ids(project_dir)
+        labels: dict[str, int | float] = {}
+        for k in label_keys:
+            raw = str(form.get(f"label_{k}") or "0").strip()
+            f = float(raw)
+            labels[k] = int(f) if f.is_integer() else f
+        save_review(project_dir, ReviewDecision(row_id=row_id, action=action, labels=labels, note=note))
+        flagged = collect_flagged_rows(project_dir, runs)
+        match = next((item for item in flagged if item.row_id == row_id), None)
+        if match is None:
+            return HTMLResponse(f'<div class="alert alert--ok">Saved decision for row {row_id}.</div>')
+        return _TEMPLATES.TemplateResponse(
+            request,
+            "_review_card.html",
+            {"item": match, "label_keys": label_keys, "selected_runs": runs},
+        )
+
+    # ---------------------------------------------------------------- Screen 6: Export & Replication
+    def _export_ctx(project_dir: Path, status_msg: str = "", status_err: bool = False) -> dict:
+        return {
+            **_base_ctx(project_dir, "Export", "export"),
+            "available_runs": _available_run_ids(project_dir),
+            "replication_choices": _REPLICATION_CHOICES,
+            "default_results_root": str(project_dir / "exports" / "paper_layout"),
+            "status_msg": status_msg,
+            "status_err": status_err,
+        }
+
+    @app.get("/export", response_class=HTMLResponse)
+    async def screen_export(request: Request):
+        return _TEMPLATES.TemplateResponse(request, "export.html", _export_ctx(project_dir))
+
+    def _validated_runs(form) -> list[str]:
+        """Run ids from the form: each must be a plain id of an existing run (no path traversal)."""
+        runs = [str(r) for r in form.getlist("runs")]
+        if not runs:
+            return _available_run_ids(project_dir)
+        for rid in runs:
+            check_run_id(project_dir, rid)
+        return runs
+
+    @app.post("/export/coded-csv", response_model=None)
+    async def export_coded_csv_route(request: Request):
+        form = await request.form()
+        try:
+            runs = _validated_runs(form)
+            out = export_coded_csv(project_dir, runs, project_dir / "exports" / "coded_results.csv",
+                                   apply_reviews=bool(form.get("apply_reviews")))
+        except (ValueError, FileNotFoundError, KeyError) as exc:
+            return _TEMPLATES.TemplateResponse(
+                request, "export.html", _export_ctx(project_dir, str(exc)[:300], status_err=True), status_code=400)
+        return FileResponse(out, media_type="text/csv", filename="coded_results.csv")
+
+    def _checked_results_root(raw: str) -> Path:
+        """A directory the user typed (absolute), never inside the project's runs/ or data/."""
+        if not raw:
+            raise ValueError("Enter the results root folder (an absolute path).")
+        root = Path(raw).expanduser()
+        if not root.is_absolute():
+            raise ValueError("The results root must be an absolute path.")
+        root = root.resolve()
+        for protected in ("runs", "data"):
+            if root.is_relative_to((project_dir / protected).resolve()):
+                raise ValueError(f"Refusing to export into the project's {protected}/ folder; "
+                                 "choose a folder outside it (the default is under exports/).")
+        return root
+
+    @app.post("/export/paper-layout", response_class=HTMLResponse)
+    async def export_paper_layout_route(request: Request):
+        form = await request.form()
+        proj_name = str(form.get("project_name") or project_dir.name).strip()
+        paper = bool(form.get("paper"))
+        try:
+            rdir = check_run_id(project_dir, str(form.get("run_id") or "").strip())
+            results_root = _checked_results_root(str(form.get("results_root") or "").strip())
+            sp = json.loads((rdir / "spec.json").read_text(encoding="utf-8"))
+            provider = MODELS[sp["generation"]["model"]].provider
+            files = paper_layout(
+                rdir,
+                results_root,
+                provider,
+                proj_name,
+                STRATEGY_FOLDERS[sp["strategy"]],
+                paper=paper,
+                overwrite=bool(form.get("overwrite")),  # same semantics as `llmcoder export --overwrite`
+            )
+            return _TEMPLATES.TemplateResponse(
+                request,
+                "export.html",
+                _export_ctx(project_dir, f"Exported {len(files)} file(s) to {results_root}."),
+            )
+        except (ValueError, FileNotFoundError, KeyError) as exc:
+            return _TEMPLATES.TemplateResponse(
+                request,
+                "export.html",
+                _export_ctx(project_dir, str(exc)[:300], status_err=True),
+                status_code=400,
+            )
+
+    @app.post("/export/replication", response_model=None)
+    async def export_replication_route(request: Request):
+        form = await request.form()
+        items = [str(x) for x in form.getlist("items")]
+        try:
+            runs = _validated_runs(form)
+            out_zip = export_replication_package(
+                project_dir, runs, items, project_dir / "exports" / "replication_package.zip"
+            )
+            return FileResponse(out_zip, media_type="application/zip", filename="replication_package.zip")
+        except (ValueError, FileNotFoundError, KeyError) as exc:
+            return _TEMPLATES.TemplateResponse(
+                request,
+                "export.html",
+                _export_ctx(project_dir, str(exc)[:300], status_err=True),
+                status_code=400,
+            )
+
+    return app
+
+
+def serve(project_dir: Path, *, host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True) -> None:
+    """Start the local workbench server strictly on a loopback address."""
+    if host not in _LOOPBACK_HOSTS:
+        raise ValueError(f"Refusing to bind to non-loopback host {host!r}; local UI is restricted to 127.0.0.1.")
+    app = create_app(project_dir, port=port)
+    if open_browser:
+        url = f"http://{host}:{port}/"
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    uvicorn.run(app, host=host, port=port, log_level="warning")

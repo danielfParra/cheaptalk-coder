@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -22,7 +23,8 @@ from pathlib import Path
 from typing import Callable
 
 from llmcoder.catalog import GenerationConfig, request_payload, run_fingerprint
-from llmcoder.dataset import Dataset, load_dataset, subset_dataset
+from llmcoder.dataset import (Dataset, load_dataset, overlay_sendable, sendable_digest, subset_dataset,
+                              write_sendable_file)
 from llmcoder.parse import ParseError, parse_answer
 from llmcoder.prices import PRICES, price_for, stale_warning, today, usage_cost
 from llmcoder.prompt import CODE_ORDER, MANUSCRIPT_ORDER, PromptSections, assemble_prompt, user_message
@@ -56,6 +58,7 @@ class RunSpec:
     row_ids: list[int] | None = None
     excluded_run: str | None = None
     base_row_ids: list[int] | None = None
+    codebook_sha256: str | None = None  # codebook.yaml the run was set up with (None: project has none)
 
 
 @dataclass
@@ -90,8 +93,26 @@ def run_id(spec: RunSpec) -> str:
     if spec.row_ids is not None:
         rhash = hashlib.sha256(json.dumps(sorted(spec.row_ids)).encode("utf-8")).hexdigest()[:12]
         label += f"|rows={rhash}"
+    if spec.codebook_sha256:  # a codebook edit is a new run (never resumes the old one); paper ids unchanged
+        label += f"|codebook={spec.codebook_sha256[:12]}"
+    if ds.sendable:  # masked or row-excluded: never share an id (or results) with the unmasked data
+        label += f"|sendable={sendable_digest(ds)[:12]}"
     return run_fingerprint(spec.generation, assembled_prompt(spec), ds.source_sha256, ds.message_col,
                            ds.game_col, ds.keep_cols, label)
+
+
+RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+def check_run_id(project_dir: Path, rid: str) -> Path:
+    """The run folder for `rid`, only if `rid` is a plain id and the folder exists under project/runs/."""
+    if not isinstance(rid, str) or not RUN_ID_PATTERN.fullmatch(rid):
+        raise ValueError(f"Invalid run id {str(rid)[:40]!r}: use the id shown in the runs list.")
+    runs_dir = (Path(project_dir) / "runs").resolve()
+    path = (runs_dir / rid).resolve()
+    if path.parent != runs_dir or not path.is_dir():
+        raise ValueError(f"Run {rid} not found in {project_dir}.")
+    return path
 
 
 def run_dir(spec: RunSpec) -> Path:
@@ -118,6 +139,7 @@ def write_manifest(spec: RunSpec, directory: Path) -> Path:
         "section_order": spec.section_order,
         "subset": spec.row_ids is not None,
         **({"excluded_run": spec.excluded_run} if spec.excluded_run else {}),
+        **({"codebook_sha256": spec.codebook_sha256} if spec.codebook_sha256 else {}),
         "prompt": prompt,
         "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         "dataset_sha256": ds.source_sha256,
@@ -368,10 +390,17 @@ def is_run_locked(directory: Path) -> bool:
 
 def save_spec(spec: RunSpec, path: Path) -> None:
     ds = spec.dataset
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    dataset_ref = {"source_path": str(ds.source_path), "message_col": ds.message_col,
+                   "game_col": ds.game_col, "keep_cols": ds.keep_cols, "source_sha256": ds.source_sha256}
+    if ds.sendable:  # freeze exactly what was gated (masked text, excluded rows gone) next to the spec
+        frozen = write_sendable_file(ds, path.parent / SENDABLE_FILE)
+        dataset_ref["sendable"] = {"file": SENDABLE_FILE,
+                                   "sha256": hashlib.sha256(frozen.read_bytes()).hexdigest()}
     data = {
         "project_dir": str(spec.project_dir),
-        "dataset": {"source_path": str(ds.source_path), "message_col": ds.message_col,
-                    "game_col": ds.game_col, "keep_cols": ds.keep_cols, "source_sha256": ds.source_sha256},
+        "dataset": dataset_ref,
         "sections": asdict(spec.sections),
         "strategy": spec.strategy,
         "label_keys": spec.label_keys,
@@ -387,10 +416,22 @@ def save_spec(spec: RunSpec, path: Path) -> None:
         "row_ids": sorted(spec.row_ids) if spec.row_ids is not None else None,
         "excluded_run": spec.excluded_run,
         "base_row_ids": sorted(spec.base_row_ids) if spec.base_row_ids is not None else None,
+        "codebook_sha256": spec.codebook_sha256,
     }
-    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+SENDABLE_FILE = "sendable.csv"
+
+
+def _project_gates_rows(project_dir: Path) -> bool:
+    cfg_path = Path(project_dir) / "project.yaml"
+    if not cfg_path.is_file():
+        return False
+    import yaml
+    pii = (yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}).get("pii") or {}
+    return bool(pii.get("masked") or pii.get("excluded_rows"))
 
 
 def load_spec(path: Path) -> RunSpec:
@@ -406,6 +447,19 @@ def load_spec(path: Path) -> RunSpec:
     if ds.source_sha256 != ref["source_sha256"]:
         raise ValueError(f"The dataset {ref['source_path']} changed since this run was set up "
                          "(SHA-256 differs). Start a new run for the new data.")
+    frozen_ref = ref.get("sendable")
+    if frozen_ref:  # load exactly what was gated, never the original text
+        frozen = resolved.parent / str(frozen_ref["file"])
+        if not frozen.is_file():
+            raise ValueError(f"The frozen sendable data {frozen} is missing. Nothing was sent; "
+                             "set up the run again.")
+        if hashlib.sha256(frozen.read_bytes()).hexdigest() != frozen_ref["sha256"]:
+            raise ValueError(f"The frozen sendable data {frozen} changed since this run was set up "
+                             "(SHA-256 differs). Nothing was sent; set up the run again.")
+        ds = overlay_sendable(ds, frozen)
+    elif _project_gates_rows(project_dir):
+        raise ValueError("This project masks or excludes rows, but this run's spec does not point at the "
+                         "gated data (it predates the freeze). Nothing was sent; set up a new run.")
     row_ids = d.get("row_ids")
     if row_ids is not None:
         row_ids = sorted(int(i) for i in row_ids)
@@ -416,7 +470,8 @@ def load_spec(path: Path) -> RunSpec:
         temperatures=d["temperatures"], run_label=d["run_label"], batch=d["batch"],
         structured=d["structured"], workers=d["workers"], cost_cap_usd=d["cost_cap_usd"],
         label_aliases=d.get("label_aliases"), section_order=d.get("section_order", "code"),
-        row_ids=row_ids, excluded_run=d.get("excluded_run"), base_row_ids=d.get("base_row_ids"))
+        row_ids=row_ids, excluded_run=d.get("excluded_run"), base_row_ids=d.get("base_row_ids"),
+        codebook_sha256=d.get("codebook_sha256"))
 
 
 def start_background(spec_path: Path, env: dict[str, str]) -> int:

@@ -1,0 +1,18 @@
+{% if error %}
+  <div class="alert alert--danger">{{ error }}</div>
+{% elif started_msg %}
+  <div class="alert alert--ok">{{ started_msg }}</div>
+{% elif est %}
+  {% if not est.priced %}
+  <div class="alert alert--danger">{{ est.notes | join("; ") }}. A cost cap cannot be enforced for this model.</div>
+  {% else %}
+  <div class="alert {{ 'alert--danger' if est.over_cap else 'alert--ok' }}">
+    Estimated cost: <strong class="tabular">${{ "%.4f" | format(est.estimated_usd) }}</strong>
+    (maximum possible <strong class="tabular">${{ "%.4f" | format(est.max_usd) }}</strong>; {{ est.rows }} row(s) × {{ est.runs_count }} run(s),
+    {{ "batch 50% rate" if est.batch else "online rate" }}{% if est.notes %}; {{ est.notes | join("; ") }}{% endif %}).
+    {% if est.cap is not none %}Cost cap ${{ "%.2f" | format(est.cap) }}.{% endif %}
+    {% if est.over_cap and est.batch %}The estimate is above the cap: a batch will not be submitted.{% endif %}
+    {% if est.needs_confirm and not est.over_cap %}The maximum possible is above the cap: tick "I confirm" before starting.{% endif %}
+  </div>
+  {% endif %}
+{% endif %}

@@ -35,3 +35,34 @@ def scan(texts: dict[int, str]) -> list[PiiHit]:
                 continue
             hits.append(PiiHit(row_id, "phone", s))
     return hits
+
+
+def hits_digest(hits: list[PiiHit]) -> str:
+    """Hash of the exact hits (row, kind, match): acceptance must not carry over when the hits change."""
+    import hashlib
+    import json
+    payload = sorted([h.row_id, h.kind, h.match] for h in hits)
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
+def mask_text(text: str) -> tuple[str, int]:
+    """Replace emails, ID-like digit runs, and phone numbers in `text` with redaction tokens."""
+    count = 0
+
+    def _sub(pattern: re.Pattern[str], token: str, s: str, *, skip_plain_digits: bool = False) -> str:
+        nonlocal count
+
+        def _rep(m: re.Match[str]) -> str:
+            nonlocal count
+            val = m.group()
+            if skip_plain_digits and re.fullmatch(r"\d{8,}", val):
+                return val
+            count += 1
+            return token
+
+        return pattern.sub(_rep, s)
+
+    out = _sub(EMAIL, "[REDACTED_EMAIL]", text)
+    out = _sub(ID_NUMBER, "[REDACTED_ID]", out)
+    out = _sub(PHONE, "[REDACTED_PHONE]", out, skip_plain_digits=True)
+    return out, count

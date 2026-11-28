@@ -54,6 +54,16 @@ def test_end_to_end_trust_promises(tmp_path, monkeypatch):
     assert len(fake.calls) == 2 * len(df)
 
     (run,) = [p.name for p in (project / "runs").iterdir()]
+    # the run id of a paper prompt-folder project (no codebook, nothing masked) is the unchanged fingerprint
+    from llmcoder.catalog import run_fingerprint
+    from llmcoder.cli import resolve_generation
+    from llmcoder.prompt import CODE_ORDER, assemble_prompt, load_prompt_dir
+    from llmcoder.dataset import load_dataset
+    ds = load_dataset(data / "classify.csv", "message", None, [])
+    legacy = run_fingerprint(resolve_generation("gpt-5.4-mini", None, None, [0, 1]),
+                             assemble_prompt(load_prompt_dir(prompts), "few-shot", order=CODE_ORDER),
+                             ds.source_sha256, "message", None, [], "run-1|few-shot|structured=False|order=code")
+    assert run == legacy
     results = tmp_path / "Results"
     assert cli.main(["export", str(project), "--run", run, "--paper-layout", str(results),
                      "--project-name", PAPER]) == 0

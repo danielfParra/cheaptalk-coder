@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Project and data</h1>
+    <p class="subtitle">Inspect what is staged in <code>data/sendable.csv</code>, check for personal data before sending, and attach experiment instructions.</p>
+  </div>
+  <span class="badge mono">{{ total_rows }} rows</span>
+</div>
+
+<div class="stack">
+  <section class="stat-row" aria-label="Project overview">
+    <div class="stat">
+      <span class="stat__label">Message column</span>
+      <span class="stat__val mono">{{ cfg.message_col }}</span>
+    </div>
+    <div class="stat">
+      <span class="stat__label">Game / context column</span>
+      <span class="stat__val mono">{{ cfg.game_col or "None" }}</span>
+    </div>
+    <div class="stat">
+      <span class="stat__label">Kept local only</span>
+      <span class="stat__val mono">{{ cfg.keep_cols | join(", ") if cfg.keep_cols else "None" }}</span>
+    </div>
+    <div class="stat">
+      <span class="stat__label">Labels configured</span>
+      <span class="stat__val tabular">{{ cfg.label_keys | length }}</span>
+    </div>
+  </section>
+
+  <div class="grid-2">
+    <section class="card" aria-labelledby="pii-heading">
+      <h2 id="pii-heading">Personal-data check</h2>
+      <p class="hint">Scans the message and game columns locally for emails, phone numbers, and ID-like numbers before anything leaves this machine.</p>
+      {% include "_pii_status.html" %}
+    </section>
+
+    <section class="card" aria-labelledby="inst-heading">
+      <h2 id="inst-heading">Experiment instructions</h2>
+      <p class="hint">Attached <code>.txt</code> and <code>.md</code> files in <code>instructions/</code> give context during category creation.</p>
+      {% if instruction_files %}
+        <ul>
+          {% for fname in instruction_files %}
+          <li class="mono">{{ fname }}</li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="hint">No instruction files added yet.</p>
+      {% endif %}
+      <div id="inst-feedback"></div>
+      <form hx-post="/data/instructions" hx-target="#inst-feedback" hx-swap="innerHTML" class="stack" style="gap: var(--s-3); margin-block-start: var(--s-3);">
+        <div class="field">
+          <label for="inst-name">File name (.txt or .md)</label>
+          <input type="text" id="inst-name" name="filename" required pattern="[A-Za-z0-9_.-]+\.(txt|md)" placeholder="experiment_rules.md" aria-invalid="false" data-error="inst-name-error">
+          <div id="inst-name-error" class="error-msg"><span role="img" aria-label="Error">❌</span> Write a file name ending in .txt or .md using letters, digits, dots, dashes, or underscores.</div>
+        </div>
+        <div class="field">
+          <label for="inst-body">Instruction text</label>
+          <textarea id="inst-body" name="content" required placeholder="Describe the game rules, payoffs, or experimental setup." aria-invalid="false" data-error="inst-body-error"></textarea>
+          <div id="inst-body-error" class="error-msg"><span role="img" aria-label="Error">❌</span> Enter instruction text before saving.</div>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn--secondary" type="submit">Save instruction file</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <section class="card" aria-labelledby="preview-heading">
+    <h2 id="preview-heading">Sendable data preview</h2>
+    <p class="hint">Showing the first {{ preview_rows | length }} of {{ total_rows }} rows from <code>data/sendable.csv</code>. Keep-for-merge columns remain in the original CSV and are joined only locally on export.</p>
+    <div tabindex="0" role="region" aria-labelledby="preview-table-caption" class="table-wrapper">
+      <table>
+        <caption id="preview-table-caption">Messages queued for coding ({{ preview_rows | length }} shown)</caption>
+        <thead>
+          <tr>
+            <th>Row ID</th>
+            {% if cfg.game_col %}<th>{{ cfg.game_col }}</th>{% endif %}
+            <th>{{ cfg.message_col }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in preview_rows %}
+          <tr>
+            <th scope="row" class="tabular">{{ row.row_id }}</th>
+            {% if cfg.game_col %}<td data-label="{{ cfg.game_col }}">{{ row.game if row.game is not none else "" }}</td>{% endif %}
+            <td data-label="{{ cfg.message_col }}">{{ row.message }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}

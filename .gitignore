@@ -5,3 +5,4 @@ projects/
 *.egg-info/
 .pytest_cache/
 .superpowers/
+.taste-skill/

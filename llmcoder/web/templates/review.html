@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Flagged message review</h1>
+    <p class="subtitle">Accept the aggregated label or override individual codes. Decisions are saved to <code>review.jsonl</code> and applied on export.</p>
+  </div>
+  <span class="badge tabular">{{ reviewed_count }} / {{ flagged | length }} reviewed</span>
+</div>
+
+<div class="stack">
+  {% if available_runs %}
+  <section class="card" aria-labelledby="rev-filter-heading">
+    <h2 id="rev-filter-heading">Runs included</h2>
+    <form method="get" action="/review" class="stack" style="gap: var(--s-3);">
+      <div class="form-grid">
+        {% for r in available_runs %}
+        <label class="check-row">
+          <input type="checkbox" name="runs" value="{{ r }}" {% if r in selected_runs %}checked{% endif %}>
+          <span class="mono">{{ r }}</span>
+        </label>
+        {% endfor %}
+      </div>
+      <div class="btn-row">
+        <button class="btn btn--secondary" type="submit">Filter flagged rows</button>
+      </div>
+    </form>
+  </section>
+  {% endif %}
+
+  {% if flagged %}
+    {% for item in flagged %}
+      {% include "_review_card.html" %}
+    {% endfor %}
+  {% else %}
+    <div class="card">
+      <p style="margin: 0;">No disagreements, rule violations, or unresolved errors found across the selected runs.</p>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

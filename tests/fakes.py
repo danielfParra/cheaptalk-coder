@@ -59,3 +59,12 @@ def make_spec_dir(tmp_path):
     rf = ResultFile(directory / result_filename(None, batch=False), spec.label_keys, [])
     rf.append([make_row({"a": 1, "b": 0}, ds.rows[i], []) for i in (0, 1)])
     return directory, spec
+
+
+def web_client(project_dir, port=8765):
+    """A TestClient that behaves like the browser on the served page: loopback Host, session CSRF token."""
+    from fastapi.testclient import TestClient
+    from llmcoder.web import create_app
+    app = create_app(project_dir, port=port)
+    return TestClient(app, base_url=f"http://127.0.0.1:{port}",
+                      headers={"X-CSRF-Token": app.state.csrf_token})

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en" data-radius="sharp">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{{ title }} — llmcoder</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script defer src="/static/htmx.min.js"></script>
+  <script defer src="/static/app.js"></script>
+</head>
+<body hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="skip-link" href="#main">Skip to content</a>
+      <a class="site-logo" href="/">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>llmcoder</span>
+        <span class="project-pill mono">{{ project_name }}</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <button
+          class="menu-button"
+          type="button"
+          popovertarget="site-menu"
+          popovertargetaction="toggle"
+          aria-controls="site-menu"
+        >Menu</button>
+        <ul id="site-menu" class="site-menu" popover="auto">
+          <li><a href="/" {% if active_tab == 'data' %}aria-current="page"{% endif %}>Data</a></li>
+          <li><a href="/codebook" {% if active_tab == 'codebook' %}aria-current="page"{% endif %}>Codebook</a></li>
+          <li><a href="/runs" {% if active_tab == 'runs' %}aria-current="page"{% endif %}>Runs</a></li>
+          <li><a href="/agreement" {% if active_tab == 'agreement' %}aria-current="page"{% endif %}>Agreement</a></li>
+          <li><a href="/review" {% if active_tab == 'review' %}aria-current="page"{% endif %}>Review</a></li>
+          <li><a href="/export" {% if active_tab == 'export' %}aria-current="page"{% endif %}>Export</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap page-main">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="wrap site-footer">
+    <span>Local workbench on <code>127.0.0.1</code>. Your data goes only to the model providers you choose. Zero external scripts, fonts, or telemetry.</span>
+  </footer>
+</body>
+</html>

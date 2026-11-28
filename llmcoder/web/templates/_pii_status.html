@@ -1,0 +1,56 @@
+<div id="pii-panel" class="stack" style="gap: var(--s-3); margin-block-start: var(--s-3);">
+  {% if notice %}
+    <div class="alert alert--ok">{{ notice }}</div>
+  {% endif %}
+  <div class="btn-row">
+    {% if not cfg.pii.scanned %}
+      <span class="badge badge--warn">Not scanned yet</span>
+    {% elif cfg.pii.hits == 0 %}
+      <span class="badge badge--ok">Scanned: 0 hits</span>
+    {% elif cfg.pii.accepted %}
+      <span class="badge badge--ok">Scanned: {{ cfg.pii.hits }} hit(s) acknowledged</span>
+    {% else %}
+      <span class="badge badge--danger">Scanned: {{ cfg.pii.hits }} hit(s) require acknowledgement</span>
+    {% endif %}
+  </div>
+
+  {% if hits %}
+    <div tabindex="0" role="region" aria-labelledby="pii-hits-caption" class="table-wrapper" style="max-block-size: 240px;">
+      <table>
+        <caption id="pii-hits-caption">Personal-data matches found in text</caption>
+        <thead>
+          <tr>
+            <th>Row ID</th>
+            <th>Kind</th>
+            <th>Matched text</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for h in hits[:30] %}
+          <tr>
+            <th scope="row" class="tabular">{{ h.row_id }}</th>
+            <td data-label="Kind">{{ h.kind }}</td>
+            <td data-label="Matched text" class="mono">{{ h.match }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+
+  <div class="btn-row">
+    <form hx-post="/data/pii-scan" hx-target="#pii-panel" hx-swap="outerHTML">
+      <button class="btn btn--primary" type="submit">Scan for personal data</button>
+    </form>
+    {% if cfg.pii.scanned and cfg.pii.hits > 0 %}
+    <form hx-post="/data/pii-mask" hx-target="#pii-panel" hx-swap="outerHTML">
+      <button class="btn btn--secondary" type="submit">Mask personal data in sendable.csv</button>
+    </form>
+    {% endif %}
+    {% if cfg.pii.scanned and cfg.pii.hits > 0 and not cfg.pii.accepted %}
+    <form hx-post="/data/pii-accept" hx-target="#pii-panel" hx-swap="outerHTML">
+      <button class="btn btn--secondary" type="submit">Acknowledge hits and unlock runs</button>
+    </form>
+    {% endif %}
+  </div>
+</div>

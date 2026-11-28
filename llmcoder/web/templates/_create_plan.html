@@ -1,0 +1,17 @@
+{% if error %}
+  <div class="alert alert--danger">{{ error }}</div>
+{% elif plan %}
+  <div class="alert alert--ok">
+    <strong>{{ "Single-pass" if plan.single_pass else ("Chunked (" ~ (plan.chunks | length) ~ " chunks + 1 merge pass)") }}</strong>:
+    {{ plan.total_rows }} rows, prompt ~<span class="tabular">{{ plan.est_prompt_tokens }}</span> tokens,
+    messages ~<span class="tabular">{{ plan.est_messages_tokens }}</span> tokens (budget {{ plan.max_input_tokens }}).
+  </div>
+  <ul style="margin-block-start: var(--s-2);">
+    {% for ch in plan.chunks %}
+    <li class="mono">Chunk {{ ch.index + 1 }}: {{ ch.row_ids | length }} rows, ~{{ ch.est_tokens }} tokens</li>
+    {% endfor %}
+  </ul>
+  {% if est_line %}
+  <div class="alert alert--ok">{{ est_line }} Running creation needs the cap or <code>--yes</code> when this is above the cap (or above $1 with no cap).</div>
+  {% endif %}
+{% endif %}
