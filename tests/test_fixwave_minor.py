@@ -103,7 +103,7 @@ def test_acceptance_is_dropped_when_the_hits_change_even_with_the_same_count(tmp
 def test_web_run_screen_counts_sendable_rows(web_project):
     apply_pii_actions(web_project, mask=True, exclude_rows=[1])
     html = web_client(web_project).get("/runs").text
-    assert 'placeholder="All 2 rows"' in html
+    assert "Which rows to code (of 2)" in html  # the run form counts sendable rows (was a placeholder)
 
 
 # ---------------------------------------------------------------- M8

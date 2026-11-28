@@ -12,7 +12,7 @@ from pathlib import Path
 import pandas as pd
 
 
-def _parse_int(text: str, source: Path) -> int:
+def _parse_int(text: str, source) -> int:
     s = str(text).strip()
     try:
         return int(s)
@@ -20,22 +20,26 @@ def _parse_int(text: str, source: Path) -> int:
         raise ValueError(f"Invalid row_id {s!r} in {source}.") from None
 
 
-def load_row_ids_file(path: Path) -> list[int]:
-    """Read integer row_ids from a CSV (`row_id` column) or plain text (one id per line)."""
-    path = Path(path)
-    text = path.read_text(encoding="utf-8-sig")
-    lines = [ln for ln in text.splitlines() if ln.strip()]
+def parse_row_ids_text(text: str, source: Path | str = "the row list") -> list[int]:
+    """Integer row_ids from CSV text (`row_id` column) or plain text (one id per line); sorted, unique."""
+    lines = [ln for ln in str(text).lstrip("﻿").splitlines() if ln.strip()]
     if not lines:
-        raise ValueError(f"No row_ids found in {path}.")
+        raise ValueError(f"No row_ids found in {source}.")
     first_cols = [c.strip() for c in next(csv.reader([lines[0]]))]
     if "row_id" in first_cols:
         reader = csv.DictReader(lines)
-        ids = [_parse_int(row["row_id"], path) for row in reader if str(row.get("row_id", "")).strip()]
+        ids = [_parse_int(row["row_id"], source) for row in reader if str(row.get("row_id", "")).strip()]
     else:
-        ids = [_parse_int(ln, path) for ln in lines]
+        ids = [_parse_int(ln, source) for ln in lines]
     if not ids:
-        raise ValueError(f"No row_ids found in {path}.")
+        raise ValueError(f"No row_ids found in {source}.")
     return sorted(set(ids))
+
+
+def load_row_ids_file(path: Path) -> list[int]:
+    """Read integer row_ids from a CSV (`row_id` column) or plain text (one id per line)."""
+    path = Path(path)
+    return parse_row_ids_text(path.read_text(encoding="utf-8-sig"), path)
 
 
 def sample_row_ids(row_ids: list[int], n: int, seed: int = 42,
@@ -148,3 +152,54 @@ def coded_row_ids_for_exclude(excl_dir: Path) -> set[int]:
         df = pd.read_csv(p, usecols=["row_id"])
         per_token[m.group(1)].update(int(x) for x in df["row_id"].dropna())
     return set.intersection(*per_token.values()) if per_token else set()
+
+
+def select_subset(project_dir: Path, cfg: dict, dataset, *, row_ids: list[int] | None = None,
+                  sample: int | None = None, seed: int = 42, stratify: str | None = None,
+                  stratify_length: bool = False, exclude_run: str | None = None):
+    """The one row-subset path for the CLI and the web form.
+
+    Returns (chosen_ids, base_row_ids, n_excluded): `chosen_ids` None means all rows; `base_row_ids` is the
+    explicit `row_ids` list (None otherwise); `n_excluded` is None unless `exclude_run` is given.
+    Raises ValueError (or FileNotFoundError) with a plain message; the caller decides how to show it.
+    """
+    from llmcoder.dataset import load_column, subset_dataset
+    from llmcoder.run import check_run_id
+
+    base_row_ids: list[int] | None = None
+    chosen_ids: list[int] | None = None
+    if row_ids:
+        chosen_ids = sorted(set(row_ids))
+        subset_dataset(dataset, chosen_ids)  # validate unknown row_ids early
+        base_row_ids = list(chosen_ids)
+    elif sample is not None:
+        strata = load_column(Path(cfg["csv_path"]), cfg["message_col"], stratify) if stratify else None
+        chosen_ids = sample_rows(dataset.rows, sample, seed, strata, stratify_length)
+
+    n_excluded = None
+    if exclude_run:
+        excluded = coded_row_ids_for_exclude(check_run_id(project_dir, exclude_run))
+        n_excluded = len(excluded)
+        base = chosen_ids if chosen_ids is not None else [r.row_id for r in dataset.rows]
+        chosen_ids = sorted(rid for rid in base if rid not in excluded)
+        if not chosen_ids:
+            raise SystemExit(f"Nothing to code: every row was already coded in {exclude_run}.")
+    return chosen_ids, base_row_ids, n_excluded
+
+
+def subset_args(*, rows: str | None = None, sample: int | None = None, seed: int = 42,
+                stratify: str | None = None, stratify_length: bool = False,
+                exclude_run: str | None = None) -> list[str] | None:
+    """The row-subset flags as given, for the README's reproduce command (None: all rows)."""
+    out: list[str] = []
+    if rows:
+        out += ["--rows", str(rows)]
+    if sample is not None:
+        out += ["--sample", str(sample), "--seed", str(seed)]
+        if stratify:
+            out += ["--stratify", stratify]
+        if stratify_length:
+            out += ["--stratify-length"]
+    if exclude_run:
+        out += ["--exclude-run", exclude_run]
+    return out or None

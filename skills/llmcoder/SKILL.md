@@ -20,6 +20,7 @@ Set `LLMCODER_SKILL=1` in the environment of every `llmcoder` command you run, s
 | Create or refine `codebook.yaml` | `llmcoder instructions add` -> `llmcoder create plan --write-chunks` -> `llmcoder codebook write` |
 | Prepare & launch coding run | `llmcoder suggest-effort` -> `llmcoder review-prompt` -> setup summary -> pilot `--sample 50 --cap` -> full run |
 | Inspect progress / UI clicking | Launch `llmcoder serve <project> --port 8765` (binds strictly to `127.0.0.1`) |
+| Using the `serve` page | Open the page only from the URL `serve` prints. Keep one tab open. The page refuses other sites' requests. Stop it with Ctrl+C when you are done |
 | Explain disagreements / low agreement | `llmcoder agree` + `llmcoder codebook check` -> inspect disagreements -> propose targeted codebook edit |
 | Code the rest after a pilot (same codebook) | `llmcoder run ... --exclude-run <pilot_id>` codes only the rows the pilot has not coded |
 | Re-run after a codebook edit | A codebook edit is a **new run** (new run id, all rows): edit `codebook.yaml` with `llmcoder codebook write`, make sure `prompts/` matches it (run is refused as stale otherwise; `--use-existing-prompts` overrides), then `llmcoder run ...` without `--exclude-run`. Never use `--exclude-run` to mix rows coded under two codebook versions |

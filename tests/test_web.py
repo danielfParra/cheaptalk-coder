@@ -241,3 +241,121 @@ def test_screen_agreement_review_and_export(web_project):
         assert "review.jsonl" in names
         assert "runs/run_a/results_line_tempdefault_modeuser.csv" in names
         assert "data/sendable.csv" not in names
+
+
+# ---- Task 7: run form completeness (max tokens, expected output, subsets) and the IPv6 URL
+def _capture_specs(monkeypatch):
+    from llmcoder.web import app as webapp
+    seen = {}
+    real = webapp.estimate_specs
+
+    def spy(specs, **kw):
+        seen["specs"], seen["kw"] = specs, kw
+        return real(specs, **kw)
+
+    monkeypatch.setattr(webapp, "estimate_specs", spy)
+    return seen
+
+
+def test_web_run_max_tokens_reaches_spec(web_project, monkeypatch):
+    seen = _capture_specs(monkeypatch)
+    client = web_client(web_project)
+    base = {"model": "claude-haiku-5-5", "strategy": "few-shot"}
+    r = client.post("/runs/estimate", data={**base, "max_tokens": "4000", "expected_output_tokens": "120"})
+    assert r.status_code == 200
+    assert seen["specs"][0].generation.max_tokens == 4000
+    assert seen["kw"]["expected_output_tokens"] == 120
+    bad = client.post("/runs/estimate", data={**base, "max_tokens": "10"})
+    assert bad.status_code == 400 and "256" in bad.text
+    assert client.post("/runs/estimate", data={**base, "expected_output_tokens": "0"}).status_code == 400
+
+
+def test_web_run_sample_matches_cli_ids(tmp_path, monkeypatch):
+    from argparse import Namespace
+    from llmcoder import cli
+    from tests.test_subset import _init_project_with_strata
+    proj, _ = _init_project_with_strata(tmp_path, n=40)
+    cfg = load_project(proj)
+    from llmcoder.project import load_sendable_dataset
+    ds = load_sendable_dataset(proj, cfg)
+    seen = _capture_specs(monkeypatch)
+    client = web_client(proj)
+    base = {"model": "claude-haiku-5-5", "strategy": "few-shot", "subset_mode": "sample", "sample_n": "9",
+            "seed": "7", "stratify_col": "treat", "stratify_length": "1"}
+    assert client.post("/runs/estimate", data=base).status_code == 200
+    args = Namespace(rows=None, sample=9, seed=7, stratify="treat", stratify_length=True, exclude_run=None)
+    cli_ids, _ = cli._select_subset(args, proj, cfg, ds)
+    assert seen["specs"][0].row_ids == cli_ids and len(cli_ids) == 9
+    # seed defaults to 42, as on the CLI
+    client.post("/runs/estimate", data={**base, "seed": "", "stratify_col": "", "stratify_length": ""})
+    want = cli._select_subset(Namespace(rows=None, sample=9, seed=42, stratify=None, stratify_length=False,
+                                        exclude_run=None), proj, cfg, ds)[0]
+    assert seen["specs"][0].row_ids == want
+
+
+def test_web_run_rows_text(web_project, monkeypatch):
+    seen = _capture_specs(monkeypatch)
+    client = web_client(web_project)
+    base = {"model": "claude-haiku-5-5", "strategy": "few-shot", "subset_mode": "rows"}
+    assert client.post("/runs/estimate", data={**base, "rows_text": "2\n0\n"}).status_code == 200
+    assert seen["specs"][0].row_ids == [0, 2] and seen["specs"][0].base_row_ids == [0, 2]
+    bad = client.post("/runs/estimate", data={**base, "rows_text": "0\nabc"})
+    assert bad.status_code == 400 and "abc" in bad.text
+    assert client.post("/runs/estimate", data={**base, "rows_text": "99"}).status_code == 400
+    assert client.post("/runs/estimate", data={**base, "rows_text": ""}).status_code == 400
+
+
+def test_web_run_exclude_run_guard(web_project):
+    bdir = web_project / "runs" / "run_a" / "batches"
+    bdir.mkdir()
+    (bdir / "b1.json").write_text(json.dumps({"batch_id": "b1", "status": "pending"}), encoding="utf-8")
+    client = web_client(web_project)
+    data = {"model": "claude-haiku-5-5", "strategy": "few-shot", "subset_mode": "exclude", "exclude_run": "run_a"}
+    for route in ("/runs/estimate", "/runs/start"):
+        r = client.post(route, data=data)
+        assert r.status_code == 400 and "uncollected" in r.text
+    gone = client.post("/runs/estimate", data={**data, "exclude_run": "nope"})
+    assert gone.status_code == 400
+
+
+def test_web_start_readme_reproduces_the_web_subset(tmp_path, monkeypatch):
+    from llmcoder.web import app as webapp
+    from tests.test_subset import _init_project_with_strata
+    proj, _ = _init_project_with_strata(tmp_path, n=40)
+    monkeypatch.setenv("LLMCODER_KEY_CLAUDE", "sk-test")
+    monkeypatch.setattr(webapp, "get_key", lambda _p: "sk-test")
+    monkeypatch.setattr(webapp, "start_background", lambda *a, **k: 1)
+    client = web_client(proj)
+    r = client.post("/runs/start", data={
+        "model": "claude-haiku-5-5", "strategy": "few-shot", "subset_mode": "sample", "sample_n": "5",
+        "seed": "3", "stratify_col": "treat", "stratify_length": "1"})
+    assert r.status_code == 200, r.text
+    readme = (proj / "README.md").read_text(encoding="utf-8")
+    assert "--sample 5 --seed 3 --stratify treat --stratify-length" in readme
+    assert "--seed 42" not in readme
+
+
+def test_runs_screen_shows_kept_columns_read_only(web_project):
+    page = web_client(web_project).get("/runs")
+    assert "subj" in page.text and "never sent" in page.text and "new project" in page.text
+    for name in ("max_tokens", "expected_output_tokens", "subset_mode", "sample_n", "seed", "stratify_col",
+                 "stratify_length", "rows_text", "exclude_run"):
+        assert f'name="{name}"' in page.text
+
+
+def test_serve_ipv6_url(web_project, monkeypatch):
+    import threading
+    import uvicorn
+    from llmcoder.web import app as webapp
+    opened = []
+    monkeypatch.setattr(webapp.webbrowser, "open", lambda url: opened.append(url))
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+
+    class Now:  # run the timer callback at once
+        def __init__(self, _t, fn): self.fn = fn
+        def start(self): self.fn()
+
+    monkeypatch.setattr(threading, "Timer", Now)
+    serve(web_project, host="::1", port=8123)
+    serve(web_project, host="127.0.0.1", port=8123)
+    assert opened == ["http://[::1]:8123/", "http://127.0.0.1:8123/"]

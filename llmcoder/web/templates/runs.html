@@ -60,14 +60,58 @@
           <input id="run-runs" type="number" name="runs_count" value="1" min="1" max="10" required aria-invalid="false">
         </div>
         <div class="field">
-          <label for="run-sample">Pilot sample size (blank = all rows)</label>
-          <input id="run-sample" type="number" name="sample_n" min="1" placeholder="All {{ total_rows }} rows" aria-invalid="false">
+          <label for="run-max-tokens">Output token limit (blank = model default)</label>
+          <input id="run-max-tokens" type="number" name="max_tokens" min="256" placeholder="e.g. 8192" aria-invalid="false">
+        </div>
+        <div class="field">
+          <label for="run-expected-out">Expected output tokens per row (optional, for the estimate)</label>
+          <input id="run-expected-out" type="number" name="expected_output_tokens" min="1" placeholder="blank = estimate from the label count" aria-invalid="false">
         </div>
         <div class="field">
           <label for="run-cap">Cost cap (USD, optional)</label>
           <input id="run-cap" type="number" name="cap_usd" step="0.01" min="0.01" placeholder="e.g. 1.00" aria-invalid="false">
         </div>
       </div>
+
+      <fieldset class="field" style="border: 0; padding: 0; margin: 0;">
+        <legend>Which rows to code (of {{ total_rows }})</legend>
+        <label class="check-row"><input type="radio" name="subset_mode" value="none" checked> <span>All rows</span></label>
+        <label class="check-row"><input type="radio" name="subset_mode" value="sample"> <span>A reproducible pilot sample</span></label>
+        <div class="form-grid">
+          <div class="field">
+            <label for="run-sample">Sample size</label>
+            <input id="run-sample" type="number" name="sample_n" min="1" placeholder="N" aria-invalid="false">
+          </div>
+          <div class="field">
+            <label for="run-seed">Seed</label>
+            <input id="run-seed" type="number" name="seed" value="42" aria-invalid="false">
+          </div>
+          <div class="field">
+            <label for="run-stratify">Stratify by column (optional)</label>
+            <select id="run-stratify" name="stratify_col">
+              <option value="">none</option>
+              {% for c in columns %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
+            </select>
+          </div>
+        </div>
+        <label class="check-row"><input type="checkbox" name="stratify_length" value="1"> <span>Also stratify by message length (terciles)</span></label>
+        <label class="check-row"><input type="radio" name="subset_mode" value="rows"> <span>Only these row_ids</span></label>
+        <div class="field">
+          <label for="run-rows">row_ids, one per line (or a CSV with a row_id column)</label>
+          <textarea id="run-rows" name="rows_text" rows="3" class="mono"></textarea>
+        </div>
+        <label class="check-row"><input type="radio" name="subset_mode" value="exclude"> <span>Only rows not yet coded in an earlier run</span></label>
+        <div class="field">
+          <label for="run-exclude">Earlier run</label>
+          <select id="run-exclude" name="exclude_run">
+            <option value="">choose a run</option>
+            {% for rid in exclude_choices %}<option value="{{ rid }}">{{ rid }}</option>{% endfor %}
+          </select>
+        </div>
+      </fieldset>
+      {% if kept_line %}
+      <p class="hint" id="kept-columns" style="margin: 0;">{{ kept_line }} They are set when the project is created; changing them means a new project, because they are part of the run fingerprint.</p>
+      {% endif %}
 
       <div class="btn-row">
         <label class="check-row" style="padding: var(--s-2) var(--s-3);">

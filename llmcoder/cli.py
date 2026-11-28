@@ -38,7 +38,7 @@ from llmcoder.providers import FatalError, make_provider, sdk_client
 from llmcoder.redact import redact
 from llmcoder.run import (RunLockedError, check_run_id, RunSpec, acquire_lock, effective_temperatures, load_spec,
                           run_dir, run_id, run_online, save_spec, start_background, write_manifest)
-from llmcoder.subset import coded_row_ids_for_exclude, load_row_ids_file, sample_rows
+from llmcoder.subset import load_row_ids_file, select_subset, subset_args
 
 PROVIDERS = ("claude", "chatgpt", "gemini")
 TEMP_CHOICES = "0, 0.1, 0.5, 1, 1.2"
@@ -171,41 +171,19 @@ def _select_subset(args, project_dir: Path, cfg: dict, dataset):
     if args.exclude_run and args.sample is not None:
         raise SystemExit("--exclude-run cannot be combined with --sample.")
 
-    base_row_ids: list[int] | None = None
-    chosen_ids: list[int] | None = None
-    if args.rows:
-        chosen_ids = load_row_ids_file(Path(args.rows))
-        subset_dataset(dataset, chosen_ids)  # validate unknown row_ids early
-        base_row_ids = list(chosen_ids)
-    elif args.sample is not None:
-        strata = load_column(Path(cfg["csv_path"]), cfg["message_col"], args.stratify) if args.stratify else None
-        chosen_ids = sample_rows(dataset.rows, args.sample, args.seed, strata, args.stratify_length)
-
-    if args.exclude_run:
-        excl_dir = check_run_id(project_dir, args.exclude_run)
-        excluded = coded_row_ids_for_exclude(excl_dir)
-        print(f"Excluding {len(excluded)} rows already coded in {args.exclude_run}")
-        base = chosen_ids if chosen_ids is not None else [r.row_id for r in dataset.rows]
-        chosen_ids = sorted(rid for rid in base if rid not in excluded)
-        if not chosen_ids:
-            raise SystemExit(f"Nothing to code: every row was already coded in {args.exclude_run}.")
+    chosen_ids, base_row_ids, n_excluded = select_subset(
+        project_dir, cfg, dataset, row_ids=load_row_ids_file(Path(args.rows)) if args.rows else None,
+        sample=args.sample, seed=args.seed, stratify=args.stratify,
+        stratify_length=args.stratify_length, exclude_run=args.exclude_run)
+    if n_excluded is not None:
+        print(f"Excluding {n_excluded} rows already coded in {args.exclude_run}")
     return chosen_ids, base_row_ids
 
 
 def _subset_args(args) -> list[str] | None:
     """The row-subset flags as given, for the README's reproduce command (None: all rows or --exclude-run)."""
-    out: list[str] = []
-    if args.rows:
-        out += ["--rows", str(args.rows)]
-    if args.sample is not None:
-        out += ["--sample", str(args.sample), "--seed", str(args.seed)]
-        if args.stratify:
-            out += ["--stratify", args.stratify]
-        if args.stratify_length:
-            out += ["--stratify-length"]
-    if args.exclude_run:
-        out += ["--exclude-run", args.exclude_run]
-    return out or None
+    return subset_args(rows=args.rows, sample=args.sample, seed=args.seed, stratify=args.stratify,
+                       stratify_length=args.stratify_length, exclude_run=args.exclude_run)
 
 
 def cmd_run(args) -> int:

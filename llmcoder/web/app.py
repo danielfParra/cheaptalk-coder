@@ -25,7 +25,7 @@ from llmcoder.batch import submit_batch
 from llmcoder.catalog import MODELS
 from llmcoder.codebook import Category, Codebook, CodebookError, Example, Rule, codebook_history, load_codebook, write_codebook
 from llmcoder.create import estimate_creation, load_create_prompt, load_instructions, plan_chunks
-from llmcoder.dataflow import data_panel, write_setup_summary
+from llmcoder.dataflow import data_panel, kept_columns, kept_columns_line, write_setup_summary
 from llmcoder.dataset import csv_columns, load_column
 from llmcoder.export import paper_layout
 from llmcoder.guidance import review_prompt, suggest_effort
@@ -66,7 +66,7 @@ from llmcoder.run import (
     start_background,
     write_manifest,
 )
-from llmcoder.subset import sample_row_ids
+from llmcoder.subset import parse_row_ids_text, select_subset, subset_args
 from llmcoder.dataset import subset_dataset
 
 _WEB_DIR = Path(__file__).resolve().parent
@@ -614,7 +614,20 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             _codebook_ctx(project_dir, f"Saved codebook v{cb.version} with the edited examples."))
 
     # ---------------------------------------------------------------- Screen 3: Run Setup & Live Progress
-    def _build_run_specs_from_form(form) -> tuple[list[RunSpec], bool]:
+    def _opt_int(form, name: str, label: str, minimum: int | None = 1) -> int | None:
+        raw = str(form.get(name) or "").strip()
+        if not raw:
+            return None
+        try:
+            val = int(raw)
+        except ValueError:
+            raise ValueError(f"{label} must be a whole number (got {raw[:20]!r}).") from None
+        if minimum is not None and val < minimum:
+            raise ValueError(f"{label} must be at least {minimum}.")
+        return val
+
+    def _build_run_specs_from_form(form) -> tuple[list[RunSpec], bool, int | None, list[str] | None]:
+        """Specs, batch flag, expected output tokens, and the subset flags (for the README reproduce command)."""
         from llmcoder.cli import resolve_generation
 
         cfg = load_project(project_dir)
@@ -631,20 +644,41 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         runs_count = int(str(form.get("runs_count") or "1").strip())
         if runs_count < 1:
             raise ValueError("Repeated runs must be at least 1.")
-        sample_raw = str(form.get("sample_n") or "").strip()
+        max_tokens = _opt_int(form, "max_tokens", "Output token limit")
+        expected_out = _opt_int(form, "expected_output_tokens", "Expected output tokens")
         cap_raw = str(form.get("cap_usd") or "").strip()
         cap = float(cap_raw) if cap_raw else None
         if cap is not None and price_for(model, prices=PRICES) is None:
             raise ValueError(f"Cannot enforce cost cap: no price known for model {model}.")
 
-        generation = resolve_generation(model, effort, thinking, temps)
+        generation = resolve_generation(model, effort, thinking, temps, max_tokens)
         batch = bool(form.get("batch"))
         structured = bool(form.get("structured"))
-        row_ids = None
-        if sample_raw:
-            n = int(sample_raw)
-            row_ids = sample_row_ids([r.row_id for r in ds.rows], n, seed=42)
+        # the same subset path as the CLI (subset.select_subset), over the sendable rows
+        mode = str(form.get("subset_mode") or ("sample" if str(form.get("sample_n") or "").strip() else "none"))
+        sample = _opt_int(form, "sample_n", "Sample size") if mode == "sample" else None
+        seed = _opt_int(form, "seed", "Seed", None) if mode == "sample" else None
+        seed = 42 if seed is None else seed
+        stratify = (str(form.get("stratify_col") or "").strip() or None) if mode == "sample" else None
+        strat_len = bool(form.get("stratify_length")) and mode == "sample"
+        exclude_run = (str(form.get("exclude_run") or "").strip() or None) if mode == "exclude" else None
+        if mode == "sample" and sample is None:
+            raise ValueError("Enter the sample size, or choose another row subset.")
+        if mode == "exclude" and exclude_run is None:
+            raise ValueError("Choose the run to exclude.")
+        rows_ids = None
+        if mode == "rows":
+            rows_ids = parse_row_ids_text(str(form.get("rows_text") or ""), "the row list")
+        if stratify and stratify not in csv_columns(Path(cfg["csv_path"])):
+            raise ValueError(f"Column {stratify!r} is not in the data.")
+        row_ids, base_row_ids, _ = select_subset(
+            project_dir, cfg, ds, row_ids=rows_ids, sample=sample, seed=seed, stratify=stratify,
+            stratify_length=strat_len, exclude_run=exclude_run)
+        if row_ids is not None:
             ds = subset_dataset(ds, row_ids)
+        sub_args = subset_args(rows=("subset_rows.txt" if mode == "rows" else None),
+                               sample=sample if mode == "sample" else None, seed=seed,
+                               stratify=stratify, stratify_length=strat_len, exclude_run=exclude_run)
 
         eff_temps = temps or [None]
         section_order = cfg.get("section_order", "code")
@@ -664,12 +698,14 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
                 label_aliases=cfg.get("label_aliases"),
                 section_order=section_order,
                 row_ids=row_ids,
+                excluded_run=exclude_run,
+                base_row_ids=base_row_ids,
                 codebook_sha256=cb_sha,
                 prompt_version=prompt_version,
             )
             for i in range(1, runs_count + 1)
         ]
-        return specs, batch
+        return specs, batch, expected_out, sub_args
 
     @app.get("/runs", response_class=HTMLResponse)
     async def screen_runs(request: Request):
@@ -686,6 +722,9 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             "strategies": sorted(STRATEGY_FOLDERS),
             "runs": _run_table_rows(project_dir),
             "panel": data_panel(project_dir, [], batch=False),
+            "kept_line": kept_columns_line(kept_columns(project_dir)),
+            "columns": csv_columns(Path(cfg["csv_path"])),
+            "exclude_choices": _available_run_ids(project_dir, require_results=False),
             "paper_results": PAPER_RESULTS,
             "paper_results_date": PAPER_RESULTS_DATE,
             "paper_results_note": format_paper_results_markdown(),
@@ -714,8 +753,8 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
     async def runs_estimate(request: Request):
         form = await request.form()
         try:
-            specs, batch = _build_run_specs_from_form(form)
-            pf = estimate_specs(specs, batch=batch, cap=specs[0].cost_cap_usd)
+            specs, batch, expected_out, _ = _build_run_specs_from_form(form)
+            pf = estimate_specs(specs, batch=batch, cap=specs[0].cost_cap_usd, expected_output_tokens=expected_out)
             return _TEMPLATES.TemplateResponse(
                 request, "_estimate.html", {"est": _estimate_ctx(pf, specs), "started_msg": "", "error": "",
                  "panel": data_panel(project_dir, specs, batch=batch)}
@@ -731,15 +770,19 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         key = None
         try:
             cfg = load_project(project_dir)
-            specs, batch = _build_run_specs_from_form(form)
+            specs, batch, expected_out, sub_args = _build_run_specs_from_form(form)
             # the same guards as `llmcoder run`: PII gate, cap, estimate vs cap, maximum + confirm,
             # duplicate-submit and run lock. Nothing is written or sent before they pass.
             guard_run(project_dir, cfg, specs, batch=batch, cap=specs[0].cost_cap_usd,
-                      yes=bool(form.get("confirm")), web=True)
+                      yes=bool(form.get("confirm")), web=True, expected_output_tokens=expected_out)
             panel = data_panel(project_dir, specs, batch=batch)
+            if specs[0].base_row_ids is not None:  # a pasted row list: save it so the reproduce command can read it
+                rows_file = project_dir / "subset_rows.txt"
+                tmp = rows_file.with_name(rows_file.name + ".tmp")
+                tmp.write_text("\n".join(str(i) for i in specs[0].base_row_ids) + "\n", encoding="utf-8")
+                os.replace(tmp, rows_file)
             write_setup_summary(project_dir, specs, batch=batch, cap=specs[0].cost_cap_usd,
-                                subset_args=(["--sample", str(len(specs[0].row_ids)), "--seed", "42"]
-                                             if specs[0].row_ids is not None else None))
+                                subset_args=sub_args)
             provider = specs[0].generation.spec.provider
             key = get_key(provider)
             started: list[str] = []
@@ -1000,6 +1043,7 @@ def serve(project_dir: Path, *, host: str = "127.0.0.1", port: int = 8765, open_
         raise ValueError(f"Refusing to bind to non-loopback host {host!r}; local UI is restricted to 127.0.0.1.")
     app = create_app(project_dir, port=port)
     if open_browser:
-        url = f"http://{host}:{port}/"
+        shown = f"[{host}]" if ":" in host else host
+        url = f"http://{shown}:{port}/"
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
     uvicorn.run(app, host=host, port=port, log_level="warning")
