@@ -151,3 +151,34 @@ def test_export_replication_package_selective_and_no_message_leak(tmp_path):
         assert "review.jsonl" in names
         csv_text = zf.read("runs/r1/results_line_tempdefault_modeuser.csv").decode("utf-8")
         assert "original_message" in pd.read_csv(io.StringIO(csv_text)).columns
+
+
+def test_flagged_row_context_previous_same_game(tmp_path):
+    proj = _setup_two_runs(tmp_path)
+    by_id = {f.row_id: f for f in collect_flagged_rows(proj, ["r1", "r2"])}
+    ctx = by_id[2].context
+    assert ctx["game"] == "A"
+    assert ctx["previous"] == ["msg zero", "msg one"]
+    assert by_id[1].context["previous"] == ["msg zero"]
+
+
+def test_flagged_row_context_empty_without_game_column(tmp_path):
+    from tests.fakes import write_csv as wc
+    import pandas as pd
+    csv = tmp_path / "nogame.csv"
+    pd.DataFrame({"msg": ["a", "b", "c"], "subj": [0, 1, 2]}).to_csv(csv, index=False)
+    proj = tmp_path / "p"
+    init_project(proj, csv, "msg", None, ["subj"], write_prompts(tmp_path / "pr"), ["a", "b"])
+    for rid, a in (("r1", [1, 1, 1]), ("r2", [0, 1, 1])):
+        d = proj / "runs" / rid
+        d.mkdir(parents=True)
+        pd.DataFrame({"a": a, "b": [0, 0, 0], "row_id": [0, 1, 2]}).to_csv(d / "results_line_temp0_modeuser.csv", index=False)
+    (f,) = collect_flagged_rows(proj, ["r1", "r2"])
+    assert f.context == {"game": None, "previous": []}
+
+
+def test_review_card_shows_context(tmp_path):
+    from tests.fakes import web_client
+    proj = _setup_two_runs(tmp_path)
+    html = web_client(proj).get("/review").text
+    assert "msg zero" in html and "Earlier in game" in html

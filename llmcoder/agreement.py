@@ -6,6 +6,7 @@ Alpha construction mirrors ANALYSIS/IRR_analysis/llm_irr.py (binarize at > 0.5,
 from __future__ import annotations
 
 import itertools
+import os
 import warnings
 from pathlib import Path
 
@@ -87,10 +88,41 @@ def agreement_table(files: dict[str, Path], label_keys: list[str]) -> pd.DataFra
     return pd.DataFrame(rows)
 
 
-def write_agreement(df: pd.DataFrame, out_dir: Path) -> Path:
-    """Write df to out_dir/agreement.csv (creating out_dir) and return the path."""
+def disagreements(files: dict[str, Path], label_keys: list[str], messages: dict[int, str]) -> pd.DataFrame:
+    """One row per (row_id, category) where the non-NaN binarized ratings are not all equal.
+
+    Columns: row_id, category, one column per rater (0/1/NaN), message. Sorted by category, then
+    row_id. `messages` must hold masked text only (the agent reads the CSV written from this).
+    """
+    dfs = {name: _load(Path(p), label_keys) for name, p in files.items()}
+    ids = sorted(set().union(*(d.index for d in dfs.values()))) if dfs else []
+    rows = []
+    for label in label_keys:
+        cols = {name: (binarize(d[label].reindex(ids)) if label in d.columns
+                       else pd.Series(np.nan, index=ids)) for name, d in dfs.items()}
+        for rid in ids:
+            vals = {name: c.loc[rid] for name, c in cols.items()}
+            if len({v for v in vals.values() if not pd.isna(v)}) > 1:
+                rows.append({"row_id": int(rid), "category": label, **vals,
+                             "message": messages.get(int(rid), "")})
+    out = pd.DataFrame(rows, columns=["row_id", "category", *dfs, "message"])
+    return out.sort_values(["category", "row_id"], kind="stable").reset_index(drop=True)
+
+
+def write_agreement(df: pd.DataFrame, out_dir: Path, *, files: dict[str, Path] | None = None,
+                    label_keys: list[str] | None = None,
+                    messages: dict[int, str] | None = None) -> Path:
+    """Write df to out_dir/agreement.csv (creating out_dir) and return the path.
+
+    With `files` and `label_keys` it also writes disagreements.csv next to it.
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "agreement.csv"
     df.to_csv(path, index=False)
+    if files is not None and label_keys is not None:
+        dis = disagreements(files, label_keys, messages or {})
+        tmp = out_dir / "disagreements.csv.tmp"
+        dis.to_csv(tmp, index=False, encoding="utf-8")
+        os.replace(tmp, out_dir / "disagreements.csv")
     return path

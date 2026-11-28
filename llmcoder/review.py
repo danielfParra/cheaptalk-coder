@@ -16,7 +16,7 @@ import pandas as pd
 from llmcoder.agreement import agreement_table
 from llmcoder.codebook import Codebook, check_rules, load_codebook
 from llmcoder.export import _last_errors
-from llmcoder.project import load_project, load_project_dataset
+from llmcoder.project import load_project, load_project_dataset, load_sendable_dataset
 from llmcoder.results import replace_with_retry
 
 REVIEW_FILE = "review.jsonl"
@@ -53,6 +53,7 @@ class FlaggedRow:
     violations: list[str] = field(default_factory=list)
     error: str = ""
     review: ReviewDecision | None = None
+    context: dict = field(default_factory=dict)  # {"game": ..., "previous": [up to 2 earlier masked messages]}
 
 
 def _is_finite_number(v) -> bool:
@@ -213,13 +214,19 @@ def _read_run_raters(
     return raters, unresolved_errors
 
 
+def _context(row, by_game: dict[object, list[tuple[int, str]]]) -> dict:
+    game = None if row.game is None or pd.isna(row.game) else row.game
+    earlier = [m for i, m in sorted(by_game.get(game, [])) if i < row.row_id] if game is not None else []
+    return {"game": game, "previous": earlier[-2:]}
+
+
 def collect_flagged_rows(
     project_dir: Path, run_ids: list[str], *, codebook: Codebook | None = None
 ) -> list[FlaggedRow]:
     """Identify rows with cross-rater disagreement, codebook rule violations, or unresolved errors."""
     project_dir = Path(project_dir)
     cfg = load_project(project_dir)
-    ds = load_project_dataset(cfg)
+    ds = load_sendable_dataset(project_dir, cfg)  # masked text; excluded rows were never coded
     label_keys = list(cfg["label_keys"])
     if codebook is None and (project_dir / "codebook.yaml").exists():
         codebook = load_codebook(project_dir)
@@ -228,6 +235,11 @@ def collect_flagged_rows(
     raters, unresolved_errors = _read_run_raters(project_dir, run_ids, label_keys)
 
     flagged: list[FlaggedRow] = []
+    by_game: dict[object, list[tuple[int, str]]] = {}
+    if ds.game_col:
+        for r in ds.rows:
+            if r.game is not None and not pd.isna(r.game):
+                by_game.setdefault(r.game, []).append((r.row_id, str(r.message)))
     for row in ds.rows:
         rid = row.row_id
         per_rater_map: dict[str, dict[str, object]] = {}
@@ -277,6 +289,7 @@ def collect_flagged_rows(
                 violations=violations,
                 error="; ".join(err_msgs),
                 review=reviews.get(rid),
+                context=_context(row, by_game),
             )
         )
     return flagged
@@ -288,7 +301,7 @@ def export_coded_csv(
     """Write aggregated final labels per row (with `review.jsonl` overrides applied when enabled)."""
     project_dir = Path(project_dir)
     cfg = load_project(project_dir)
-    ds = load_project_dataset(cfg)
+    ds = load_project_dataset(cfg)  # the researcher's export joins the ORIGINAL text back by row_id (spec §5.9.2)
     label_keys = list(cfg["label_keys"])
     codebook = load_codebook(project_dir) if (project_dir / "codebook.yaml").exists() else None
     reviews = load_reviews(project_dir) if apply_reviews else {}

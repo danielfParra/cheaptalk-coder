@@ -81,5 +81,43 @@
     </div>
   </section>
   {% endif %}
+
+  {% if table_rows %}
+  <section class="card" aria-labelledby="dis-heading">
+    <h2 id="dis-heading">Disagreements ({{ dis_total }})</h2>
+    {% if dis_rows %}
+    <div tabindex="0" role="region" aria-labelledby="dis-heading" class="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            <th>Row</th><th>Category</th>
+            {% for r in dis_raters %}<th class="mono">{{ r }}</th>{% endfor %}
+            <th>Message</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for d in dis_rows %}
+          <tr>
+            <th scope="row" class="mono">{{ d.row_id }}</th>
+            <td data-label="Category" class="mono">{{ d.category }}</td>
+            {% for v in d.ratings %}<td data-label="{{ dis_raters[loop.index0] }}" class="tabular">{{ v }}</td>{% endfor %}
+            <td data-label="Message">{{ d.message }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if dis_pages > 1 %}
+    {% set qs %}{% for r in selected_runs %}runs={{ r }}&{% endfor %}{% endset %}
+    <p class="hint">Page {{ dis_page }} of {{ dis_pages }}
+      {% if dis_page > 1 %}<a href="/agreement?{{ qs }}page={{ dis_page - 1 }}">Previous</a>{% endif %}
+      {% if dis_page < dis_pages %}<a href="/agreement?{{ qs }}page={{ dis_page + 1 }}">Next</a>{% endif %}
+    </p>
+    {% endif %}
+    {% else %}
+      <p class="hint">No disagreements across the selected result files.</p>
+    {% endif %}
+  </section>
+  {% endif %}
 </div>
 {% endblock %}

@@ -115,3 +115,58 @@ def test_missing_row_id_column_raises(tmp_path):
     import pytest
     with pytest.raises(ValueError, match="bad.csv"):
         agreement_table({"x": p, "y": p}, ["a"])
+
+
+def test_disagreements_lists_only_split_rows(tmp_path):
+    from llmcoder.agreement import disagreements
+    f1 = _write(tmp_path / "x.csv", [1, 0, 1, 0], [0, 0, 1, 1])
+    f2 = _write(tmp_path / "y.csv", [1, 1, 0, 0], [0, 0, 1, 0])
+    out = disagreements({"x": f1, "y": f2}, LABELS, {i: f"msg{i}" for i in range(4)})
+    assert list(out.columns) == ["row_id", "category", "x", "y", "message"]
+    assert out[["category", "row_id"]].values.tolist() == [["a", 1], ["a", 2], ["b", 3]]
+    assert out.iloc[0].to_dict() == {"row_id": 1, "category": "a", "x": 0.0, "y": 1.0, "message": "msg1"}
+
+
+def test_disagreements_ignores_nan_only_differences(tmp_path):
+    from llmcoder.agreement import disagreements
+    f1 = _write(tmp_path / "x.csv", [1, np.nan, 1], [0, 0, 0])
+    f2 = _write(tmp_path / "y.csv", [1, 0, np.nan], [0, 0, 0])
+    out = disagreements({"x": f1, "y": f2}, LABELS, {})
+    assert out.empty and list(out.columns) == ["row_id", "category", "x", "y", "message"]
+
+
+def test_alpha_unchanged_after_adding_disagreements(tmp_path):
+    from llmcoder.agreement import disagreements
+    files = _fixtures(tmp_path)
+    before = agreement_table(files, LABELS)
+    disagreements(files, LABELS, {})
+    write_agreement(before, tmp_path / "out")
+    pd.testing.assert_frame_equal(before, agreement_table(files, LABELS))
+    assert (tmp_path / "out" / "agreement.csv").exists()
+
+
+def test_write_agreement_writes_disagreements_csv(tmp_path):
+    f1 = _write(tmp_path / "x.csv", [1, 0], [0, 0])
+    f2 = _write(tmp_path / "y.csv", [0, 0], [0, 0])
+    p = write_agreement(agreement_table({"x": f1, "y": f2}, LABELS), tmp_path / "o",
+                        files={"x": f1, "y": f2}, label_keys=LABELS, messages={0: "hi"})
+    d = pd.read_csv(p.parent / "disagreements.csv")
+    assert d["message"].tolist() == ["hi"] and d["category"].tolist() == ["a"]
+
+
+def test_disagreements_file_is_masked(tmp_path, capsys):
+    from llmcoder import cli
+    from llmcoder.project import apply_pii_actions, init_project
+    from tests.fakes import write_csv, write_prompts
+    csv = write_csv(tmp_path / "src", ["mail bob@mit.edu now", "plain"])
+    proj = tmp_path / "proj"
+    init_project(proj, csv, "msg", "game", ["subj"], write_prompts(tmp_path / "pr"), ["a", "b"])
+    apply_pii_actions(proj, mask=True, exclude_rows=[])
+    for rid, a in (("r1", [1, 0]), ("r2", [0, 0])):
+        d = proj / "runs" / rid
+        d.mkdir(parents=True)
+        pd.DataFrame({"a": a, "b": [0, 0], "row_id": [0, 1]}).to_csv(d / "results_line_temp0_modeuser.csv", index=False)
+    assert cli.main(["agree", str(proj), "--runs", "r1", "r2"]) == 0
+    assert "a: 1" in capsys.readouterr().out
+    text = (proj / "agreement" / "disagreements.csv").read_text(encoding="utf-8")
+    assert "[REDACTED_EMAIL]" in text and "bob@mit.edu" not in text

@@ -16,9 +16,10 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 import uvicorn
+import pandas as pd
 import yaml
 
-from llmcoder.agreement import agreement_table, write_agreement
+from llmcoder.agreement import agreement_table, disagreements, write_agreement
 from llmcoder.batch import submit_batch
 from llmcoder.catalog import MODELS
 from llmcoder.codebook import Category, Codebook, CodebookError, Rule, codebook_history, load_codebook, write_codebook
@@ -71,6 +72,7 @@ def _csrf_context(request: Request) -> dict:
     return {"csrf_token": request.app.state.csrf_token}
 
 
+DISAGREEMENT_PAGE_SIZE = 50
 _TEMPLATES = Jinja2Templates(directory=str(_WEB_DIR / "templates"), context_processors=[_csrf_context])
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _STATE_CHANGING = {"POST", "PUT", "DELETE", "PATCH"}
@@ -637,7 +639,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             )
 
     # ---------------------------------------------------------------- Screen 4: Agreement
-    def _agreement_context(project_dir: Path, selected_runs: list[str], saved_path: str = ""):
+    def _agreement_context(project_dir: Path, selected_runs: list[str], saved_path: str = "", page: int = 1):
         cfg = load_project(project_dir)
         avail = _available_run_ids(project_dir)
         chosen = [r for r in selected_runs if r in avail] if selected_runs else avail
@@ -646,9 +648,22 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             for p in sorted((project_dir / "runs" / rid).glob("results_line*_modeuser.csv")):
                 files[f"{rid}/{p.name}"] = p
         table_rows: list[dict] = []
+        dis_rows: list[dict] = []
+        dis_total = dis_pages = 0
+        dis_raters: list[str] = []
         err = ""
         if len(files) >= 2:
             df = agreement_table(files, cfg["label_keys"])
+            msgs = {r.row_id: r.message for r in load_sendable_dataset(project_dir, cfg).rows}
+            dis = disagreements(files, cfg["label_keys"], msgs)
+            dis_total = len(dis)
+            dis_pages = max(1, math.ceil(dis_total / DISAGREEMENT_PAGE_SIZE))
+            page = min(max(page, 1), dis_pages)
+            raters = [c for c in dis.columns if c not in ("row_id", "category", "message")]
+            for _, d in dis.iloc[(page - 1) * DISAGREEMENT_PAGE_SIZE: page * DISAGREEMENT_PAGE_SIZE].iterrows():
+                dis_rows.append({"row_id": int(d["row_id"]), "category": d["category"], "message": d["message"],
+                                 "ratings": [("-" if pd.isna(d[r]) else int(d[r])) for r in raters]})
+            dis_raters = raters
             for _, row in df.iterrows():
                 def _fmt(v):
                     return "-" if (v is None or (isinstance(v, float) and math.isnan(v))) else f"{float(v):.4f}"
@@ -670,13 +685,18 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             "selected_runs": chosen,
             "rater_count": len(files),
             "table_rows": table_rows,
+            "dis_rows": dis_rows,
+            "dis_raters": dis_raters,
+            "dis_total": dis_total,
+            "dis_page": page,
+            "dis_pages": dis_pages,
             "saved_path": saved_path,
             "error": err,
         }
 
     @app.get("/agreement", response_class=HTMLResponse)
-    async def screen_agreement(request: Request, runs: list[str] = Query(default=[])):
-        return _TEMPLATES.TemplateResponse(request, "agreement.html", _agreement_context(project_dir, runs))
+    async def screen_agreement(request: Request, runs: list[str] = Query(default=[]), page: int = 1):
+        return _TEMPLATES.TemplateResponse(request, "agreement.html", _agreement_context(project_dir, runs, page=page))
 
     @app.post("/agreement/save", response_class=HTMLResponse)
     async def agreement_save(request: Request):
@@ -690,7 +710,9 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             for p in sorted((project_dir / "runs" / rid).glob("results_line*_modeuser.csv")):
                 files[f"{rid}/{p.name}"] = p
         df = agreement_table(files, cfg["label_keys"])
-        out = write_agreement(df, project_dir / "agreement")
+        messages = {r.row_id: r.message for r in load_sendable_dataset(project_dir, cfg).rows}  # masked only
+        out = write_agreement(df, project_dir / "agreement", files=files,
+                              label_keys=cfg["label_keys"], messages=messages)
         return _TEMPLATES.TemplateResponse(
             request, "agreement.html", _agreement_context(project_dir, chosen, saved_path=str(out))
         )

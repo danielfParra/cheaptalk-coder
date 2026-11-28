@@ -9,7 +9,7 @@ from datetime import date
 from pathlib import Path
 
 from llmcoder import check_models
-from llmcoder.agreement import agreement_table, write_agreement
+from llmcoder.agreement import agreement_table, disagreements, write_agreement
 from llmcoder.batch import (BatchCollectError, BatchNotReadyError, BatchPendingError, abandon_batch,
                             collect_batch, estimate_batch, submit_batch)
 from llmcoder.catalog import MODELS, GenerationConfig
@@ -396,8 +396,13 @@ def cmd_agree(args) -> int:
             raise SystemExit(f"No result files for run {rid}.")
         files.update({f"{rid}/{f.name}": f for f in found})
     table = agreement_table(files, cfg["label_keys"])
-    path = write_agreement(table, project_dir / "agreement")
+    messages = {r.row_id: r.message for r in load_sendable_dataset(project_dir, cfg).rows}  # masked text only
+    path = write_agreement(table, project_dir / "agreement", files=files,
+                           label_keys=cfg["label_keys"], messages=messages)
     print(table.to_string(index=False))
+    counts = disagreements(files, cfg["label_keys"], {})["category"].value_counts()
+    print("Disagreements per category: " + ", ".join(
+        f"{k}: {int(counts.get(k, 0))}" for k in cfg["label_keys"]))
     print(f"Saved: {path}")
     return 0
 

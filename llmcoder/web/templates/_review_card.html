@@ -16,6 +16,12 @@
     {% endif %}
   </div>
 
+  {% if item.context and item.context.previous %}
+  <div class="hint" style="margin-block-end: var(--s-2);">
+    <strong>Earlier in game {{ item.context.game }}:</strong>
+    {% for m in item.context.previous %}<div class="msg-quote">{{ m }}</div>{% endfor %}
+  </div>
+  {% endif %}
   <div class="msg-quote">{{ item.message }}</div>
 
   {% if item.violations %}
