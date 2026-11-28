@@ -60,6 +60,7 @@ class RunSpec:
     excluded_run: str | None = None
     base_row_ids: list[int] | None = None
     codebook_sha256: str | None = None  # codebook.yaml the run was set up with (None: project has none)
+    prompt_version: int | None = None  # which prompt version `sections` came from; record-only, never in the run id
 
 
 @dataclass
@@ -141,6 +142,7 @@ def write_manifest(spec: RunSpec, directory: Path) -> Path:
         "subset": spec.row_ids is not None,
         **({"excluded_run": spec.excluded_run} if spec.excluded_run else {}),
         **({"codebook_sha256": spec.codebook_sha256} if spec.codebook_sha256 else {}),
+        **({"prompt_version": spec.prompt_version} if spec.prompt_version is not None else {}),
         "prompt": prompt,
         "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         "dataset_sha256": ds.source_sha256,
@@ -429,6 +431,7 @@ def save_spec(spec: RunSpec, path: Path) -> None:
         "excluded_run": spec.excluded_run,
         "base_row_ids": sorted(spec.base_row_ids) if spec.base_row_ids is not None else None,
         "codebook_sha256": spec.codebook_sha256,
+        "prompt_version": spec.prompt_version,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     freeze_codebook(spec.project_dir, path.parent)  # the run is pinned to this codebook (§5.2)
@@ -484,7 +487,7 @@ def load_spec(path: Path) -> RunSpec:
         structured=d["structured"], workers=d["workers"], cost_cap_usd=d["cost_cap_usd"],
         label_aliases=d.get("label_aliases"), section_order=d.get("section_order", "code"),
         row_ids=row_ids, excluded_run=d.get("excluded_run"), base_row_ids=d.get("base_row_ids"),
-        codebook_sha256=d.get("codebook_sha256"))
+        codebook_sha256=d.get("codebook_sha256"), prompt_version=d.get("prompt_version"))
 
 
 def start_background(spec_path: Path, env: dict[str, str]) -> int:

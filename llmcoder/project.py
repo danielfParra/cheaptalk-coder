@@ -128,11 +128,13 @@ def _read_optional_ci(directory: Path, filename: str) -> str:
     return target.read_text(encoding="utf-8")
 
 
-def load_project_sections(project_dir: Path, cfg: dict) -> PromptSections:
-    """Load `prompts/*.txt` when present; fall back to synthesizing sections from `codebook.yaml`."""
+def load_project_sections(project_dir: Path, cfg: dict, *, prompts_path: Path | None = None) -> PromptSections:
+    """Load `prompts/*.txt` when present; fall back to synthesizing sections from `codebook.yaml`.
+    `prompts_path` reads another folder instead (a saved prompt version in `prompts_history/`)."""
     project_dir = Path(project_dir)
     pdir_name = cfg.get("prompts_dir")
-    pdir = project_dir / pdir_name if pdir_name else project_dir / "prompts"
+    pdir = Path(prompts_path) if prompts_path is not None else (
+        project_dir / pdir_name if pdir_name else project_dir / "prompts")
     if pdir.is_dir():
         has_task = any(p.name.lower() == "classificationtask.txt" for p in pdir.iterdir() if p.is_file())
         if has_task:

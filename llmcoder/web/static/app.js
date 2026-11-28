@@ -147,6 +147,14 @@
 
   // 3. Dynamic codebook category row add helper
   let dynamicCatSeq = 1000;
+  window.llmcoderAddExampleRow = () => {
+    const list = document.getElementById("example-rows");
+    const tpl = document.getElementById("example-row-template");
+    if (!list || !tpl) return;
+    list.appendChild(tpl.content.cloneNode(true));
+    list.lastElementChild?.querySelector("input")?.focus();
+  };
+
   window.llmcoderAddCatRow = () => {
     const list = document.getElementById("cat-rows");
     if (!list) return;

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+import html
 import json
 import math
 import os
@@ -22,7 +23,7 @@ import yaml
 from llmcoder.agreement import agreement_table, disagreements, write_agreement
 from llmcoder.batch import submit_batch
 from llmcoder.catalog import MODELS
-from llmcoder.codebook import Category, Codebook, CodebookError, Rule, codebook_history, load_codebook, write_codebook
+from llmcoder.codebook import Category, Codebook, CodebookError, Example, Rule, codebook_history, load_codebook, write_codebook
 from llmcoder.create import estimate_creation, load_create_prompt, load_instructions, plan_chunks
 from llmcoder.dataflow import data_panel, write_setup_summary
 from llmcoder.dataset import csv_columns, load_column
@@ -43,6 +44,8 @@ from llmcoder.project import (
     load_sendable_dataset,
     save_project,
 )
+from llmcoder.prompt_versions import (SECTION_FILES, apply_suggestions, current_version, history_versions,
+                                      prompts_path, write_sections)
 from llmcoder.prompt import CODE_ORDER, MANUSCRIPT_ORDER, STRATEGY_FOLDERS, assemble_prompt
 from llmcoder.providers import sdk_client
 from llmcoder.redact import redact
@@ -318,6 +321,24 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         return HTMLResponse(f'<div class="alert alert--ok">Saved <span class="mono">{raw_name}</span>. Reload to see it in the list.</div>')
 
     # ---------------------------------------------------------------- Screen 2: Codebook & Creation Plan
+    def _prompt_ctx(cfg: dict, cb: Codebook | None) -> dict:
+        """Prompt editor (one textarea per known section file) and examples editor rows."""
+        pdir = prompts_path(project_dir, cfg)
+        sections = []
+        if pdir.is_dir():
+            by_lower = {p.name.lower(): p for p in pdir.iterdir() if p.is_file()}
+            for field, filename in SECTION_FILES.items():
+                p = by_lower.get(filename.lower())
+                text = p.read_bytes().decode("utf-8").replace("\r\n", "\n") if p else ""
+                sections.append({"field": field, "filename": filename, "text": text, "exists": p is not None})
+        example_rows = [{"category": c.name, "row_id": e.row_id if e.row_id is not None else "", "text": e.text}
+                        for c in (cb.categories if cb else []) for e in c.examples]
+        return {"prompt_sections": sections, "has_prompts": pdir.is_dir(),
+                "prompt_version": current_version(project_dir, cfg),
+                "prompt_history_versions": history_versions(project_dir),
+                "example_rows": example_rows,
+                "category_names": [c.name for c in cb.categories] if cb else []}
+
     def _codebook_ctx(project_dir: Path, status_msg: str = "", status_err: bool = False) -> dict:
         cfg = load_project(project_dir)
         cb = load_codebook(project_dir) if (project_dir / "codebook.yaml").exists() else None
@@ -353,6 +374,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             "rules_yaml": rules_yaml,
             "csv_cols": csv_cols,
             "history": codebook_history(project_dir),
+            **_prompt_ctx(cfg, cb),
             "models": MODELS,
             "strategies": sorted(STRATEGY_FOLDERS),
             "status_msg": status_msg,
@@ -470,11 +492,13 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             prompt_text = assemble_prompt(sections, strategy, order=order)
             cb = load_codebook(project_dir) if (project_dir / "codebook.yaml").exists() else None
             effort_sug = suggest_effort(model, difficulty)
-            suggestions = review_prompt(prompt_text, model=model, strategy=strategy, codebook=cb)
+            suggestions = review_prompt(prompt_text, model=model, strategy=strategy, codebook=cb,
+                                        sections=sections)
             return _TEMPLATES.TemplateResponse(
                 request,
                 "_prompt_review.html",
-                {"error": "", "effort_sug": effort_sug, "suggestions": suggestions, "strategy": strategy},
+                {"error": "", "effort_sug": effort_sug, "suggestions": suggestions, "strategy": strategy,
+                 "model": model, "can_apply": prompts_path(project_dir, cfg).is_dir()},
             )
         except (ValueError, FileNotFoundError) as exc:
             return _TEMPLATES.TemplateResponse(
@@ -483,6 +507,102 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
                 {"error": str(exc), "effort_sug": None, "suggestions": [], "strategy": strategy},
                 status_code=400,
             )
+
+    @app.post("/prompts/save", response_class=HTMLResponse)
+    async def prompts_save(request: Request):
+        form = await request.form()
+        texts: dict[str, str] = {}
+        for key in form.keys():
+            if key == "csrf_token":
+                continue
+            field = key[len("section_"):] if key.startswith("section_") else None
+            if field not in SECTION_FILES:  # file names never come from the form: known fields only
+                return _TEMPLATES.TemplateResponse(
+                    request, "codebook.html",
+                    _codebook_ctx(project_dir, "Unknown prompt field; nothing was saved.", status_err=True),
+                    status_code=400)
+            texts[field] = str(form.get(key) or "")
+        try:
+            before = current_version(project_dir)
+            version = write_sections(project_dir, texts)
+        except (ValueError, OSError) as exc:
+            return _TEMPLATES.TemplateResponse(
+                request, "codebook.html", _codebook_ctx(project_dir, str(exc), status_err=True), status_code=400)
+        msg = ("No prompt text changed; nothing was saved." if version == before else
+               f"Prompt version {version} saved; the original is in prompts_history/v{version - 1}/.")
+        return _TEMPLATES.TemplateResponse(request, "codebook.html", _codebook_ctx(project_dir, msg))
+
+    @app.post("/prompts/apply", response_class=HTMLResponse)
+    async def prompts_apply(request: Request):
+        form = await request.form()
+        model = str(form.get("model") or "").strip()
+        strategy = str(form.get("strategy") or "zero-shot").strip()
+        accepted = [str(x) for x in form.getlist("accept")]
+        try:
+            cfg = load_project(project_dir)
+            sections = load_project_sections(project_dir, cfg)
+            order = CODE_ORDER if cfg.get("section_order", "code") == "code" else MANUSCRIPT_ORDER
+            cb = load_codebook(project_dir) if (project_dir / "codebook.yaml").exists() else None
+            suggestions = review_prompt(assemble_prompt(sections, strategy, order=order), model=model,
+                                        strategy=strategy, codebook=cb, sections=sections)
+            version = apply_suggestions(project_dir, suggestions, accepted)
+        except (ValueError, FileNotFoundError) as exc:
+            return HTMLResponse(f'<div class="alert alert--danger">{html.escape(str(exc))}</div>', status_code=400)
+        if not accepted:
+            return HTMLResponse('<div class="alert alert--ok">Nothing accepted; the prompt is unchanged.</div>')
+        return HTMLResponse(f'<div class="alert alert--ok">Prompt version {version} saved; the original is in '
+                            f'prompts_history/v{version - 1}/. Reload to see the edited files.</div>')
+
+    @app.post("/codebook/examples", response_class=HTMLResponse)
+    async def codebook_examples(request: Request):
+        form = await request.form()
+        cats, ids, texts = (form.getlist(k) for k in ("ex_category", "ex_row_id", "ex_text"))
+
+        def fail(msg: str):
+            return _TEMPLATES.TemplateResponse(
+                request, "codebook.html", _codebook_ctx(project_dir, msg, status_err=True), status_code=400)
+
+        if not (project_dir / "codebook.yaml").exists():
+            return fail("There is no codebook.yaml to attach examples to; save a codebook first.")
+        if not (len(cats) == len(ids) == len(texts)):
+            return fail("Each example needs a category, a row id and an excerpt.")
+        try:
+            cb = load_codebook(project_dir)
+            ds = load_sendable_dataset(project_dir, load_project(project_dir))
+        except (CodebookError, ValueError, FileNotFoundError) as exc:
+            return fail(str(exc))
+        sent = {r.row_id: str(r.message) for r in ds.rows}  # exactly what the model would receive
+        names = {c.name for c in cb.categories}
+        per_cat: dict[str, list[Example]] = {c.name: [] for c in cb.categories}
+        for cat, rid_raw, text in zip(cats, ids, texts):
+            cat, rid_raw, text = str(cat).strip(), str(rid_raw).strip(), str(text).strip()
+            if not (cat or rid_raw or text):
+                continue  # an empty row
+            if cat not in names:
+                return fail(f"Unknown category {cat!r}.")
+            if not rid_raw:  # a text-only example (no row link) has nothing to check against
+                if not text:
+                    return fail("An example needs an excerpt.")
+                per_cat[cat].append(Example(text=text))
+                continue
+            try:
+                rid = int(rid_raw)
+            except ValueError:
+                return fail(f"Row id {rid_raw!r} is not a whole number.")
+            if rid not in sent:
+                return fail(f"Row {rid} is not in the data that would be sent (it may be excluded or not exist).")
+            if not text or text not in sent[rid]:
+                return fail(f"The excerpt {text!r} is not part of row {rid}'s message as it would be sent.")
+            per_cat[cat].append(Example(text=text, row_id=rid))
+        for c in cb.categories:
+            c.examples = per_cat[c.name]
+        try:
+            write_codebook(project_dir, cb)
+        except (CodebookError, ValueError) as exc:
+            return fail(str(exc))
+        return _TEMPLATES.TemplateResponse(
+            request, "codebook.html",
+            _codebook_ctx(project_dir, f"Saved codebook v{cb.version} with the edited examples."))
 
     # ---------------------------------------------------------------- Screen 3: Run Setup & Live Progress
     def _build_run_specs_from_form(form) -> tuple[list[RunSpec], bool]:
@@ -493,6 +613,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         check_prompts_fresh(project_dir, cfg, use_existing=bool(form.get("use_existing_prompts")))
         sections = load_project_sections(project_dir, cfg)
         cb_sha = codebook_sha256(project_dir)
+        prompt_version = current_version(project_dir, cfg)
         model = str(form.get("model") or "").strip()
         strategy = str(form.get("strategy") or "zero-shot").strip()
         effort = str(form.get("effort") or "").strip() or None
@@ -535,6 +656,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
                 section_order=section_order,
                 row_ids=row_ids,
                 codebook_sha256=cb_sha,
+                prompt_version=prompt_version,
             )
             for i in range(1, runs_count + 1)
         ]

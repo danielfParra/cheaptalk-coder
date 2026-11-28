@@ -40,6 +40,9 @@ class PromptSuggestion:
     severity: str  # "warn" | "info"
     message: str
     suggestion: str
+    section: str | None = None  # PromptSections field the rewrite applies to
+    before: str | None = None  # exact text in that section file (None: advice only)
+    after: str | None = None
 
 
 @dataclass(frozen=True)
@@ -147,14 +150,37 @@ def suggest_effort(
     )
 
 
+_NO_QUESTIONS_LINE = "Return only the labels and do not ask follow-up questions."
+_SECTION_FIELDS = ("role", "context", "classification", "constraints", "format",
+                   "few_shot", "zero_shot_cot", "few_shot_cot")
+
+
+def _lowercase_emphasis(sections) -> tuple[str, str, str] | None:
+    """(section, before, after) for the first section with all-caps emphasis: the block of lines that
+    holds the hits, lowercased. None without sections or hits."""
+    if sections is None:
+        return None
+    for name in _SECTION_FIELDS:
+        lines = getattr(sections, name).split("\n")
+        hit = [i for i, line in enumerate(lines) if _OVEREMPHASIS_RE.search(line)]
+        if hit:
+            block = "\n".join(lines[hit[0]:hit[-1] + 1])
+            return name, block, _OVEREMPHASIS_RE.sub(lambda m: m.group(0).lower(), block)
+    return None
+
+
 def review_prompt(
     prompt_text: str,
     *,
     model: str,
     strategy: str = "zero-shot",
     codebook: Codebook | None = None,
+    sections=None,
 ) -> list[PromptSuggestion]:
-    """Check prompt text against model-family and codebook prompting rules (spec §5.13)."""
+    """Check prompt text against model-family and codebook prompting rules (spec §5.13).
+
+    With `sections` (the PromptSections the text was built from), rules that have a mechanical rewrite
+    also carry the section, the exact `before` text and the `after` text; other rules are advice only."""
     if model not in MODELS:
         raise ValueError(f"Unknown model: {model}. Known models: {', '.join(MODELS)}")
 
@@ -176,8 +202,10 @@ def review_prompt(
     if provider == "claude":
         caps_hits = sorted(set(_OVEREMPHASIS_RE.findall(prompt_text)))
         if caps_hits:
+            rewrite = _lowercase_emphasis(sections) or (None, None, None)
             suggestions.append(
                 PromptSuggestion(
+                    section=rewrite[0], before=rewrite[1], after=rewrite[2],
                     rule_id="claude_overemphasis",
                     severity="warn",
                     message=f"Found all-caps emphasis words ({', '.join(caps_hits)}); recent Claude models can over-trigger on them.",
@@ -214,8 +242,12 @@ def review_prompt(
                 )
             )
         if "return only" not in low and "do not ask" not in low:
+            fmt = sections.format if sections is not None else None
             suggestions.append(
                 PromptSuggestion(
+                    section="format" if fmt is not None else None, before=fmt,
+                    after=(fmt + ("" if fmt.endswith("\n") else "\n") + _NO_QUESTIONS_LINE)
+                    if fmt is not None else None,
                     rule_id="gpt_explicit_no_questions",
                     severity="info",
                     message="GPT models may ask clarifying questions on ambiguous messages unless told to output labels only.",

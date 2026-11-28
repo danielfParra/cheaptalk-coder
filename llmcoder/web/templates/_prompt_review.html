@@ -7,15 +7,36 @@
     <br><span class="hint">{{ effort_sug.reason }}</span>
   </div>
   {% if suggestions %}
-    <ul style="margin: var(--s-3) 0 0; padding-inline-start: 20px;">
-      {% for s in suggestions %}
-      <li style="margin-block-end: var(--s-2);">
-        <span class="badge {{ 'badge--warn' if s.severity == 'warn' else '' }}">{{ s.rule_id }}</span>
-        <strong>{{ s.message }}</strong><br>
-        <span class="hint">{{ s.suggestion }}</span>
-      </li>
-      {% endfor %}
-    </ul>
+    <form hx-post="/prompts/apply" hx-target="#prompt-apply-out" hx-swap="innerHTML" class="stack" style="gap: var(--s-3);">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="model" value="{{ model }}">
+      <input type="hidden" name="strategy" value="{{ strategy }}">
+      <ul style="margin: var(--s-3) 0 0; padding-inline-start: 20px;">
+        {% for s in suggestions %}
+        <li style="margin-block-end: var(--s-2);">
+          <span class="badge {{ 'badge--warn' if s.severity == 'warn' else '' }}">{{ s.rule_id }}</span>
+          <strong>{{ s.message }}</strong><br>
+          <span class="hint">{{ s.suggestion }}</span>
+          {% if s.before is not none and s.after is not none %}
+          <div class="grid-2" style="margin-block-start: var(--s-2);">
+            <div><span class="hint">Before ({{ s.section }})</span><pre class="mono">{{ s.before }}</pre></div>
+            <div><span class="hint">After</span><pre class="mono">{{ s.after }}</pre></div>
+          </div>
+          {% if can_apply %}
+          <label><input type="checkbox" name="accept" value="{{ s.rule_id }}"> Accept this change</label>
+          {% endif %}
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% if can_apply %}
+      <div class="btn-row">
+        <button class="btn btn--primary" type="submit">Apply accepted</button>
+        <span class="hint">The current prompt is saved to <code>prompts_history/</code> first.</span>
+      </div>
+      {% endif %}
+    </form>
+    <div id="prompt-apply-out" style="margin-block-start: var(--s-2);"></div>
   {% else %}
     <p class="hint" style="margin: var(--s-2) 0 0;">No prompt issues detected for {{ effort_sug.model }} ({{ strategy }}).</p>
   {% endif %}

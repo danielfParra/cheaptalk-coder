@@ -122,6 +122,63 @@
     </section>
   </div>
 
+  <section class="card" aria-labelledby="prompt-edit-heading">
+    <h2 id="prompt-edit-heading">Prompt editor <span class="badge tabular">version {{ prompt_version }}</span></h2>
+    {% if has_prompts %}
+    <p class="hint">One box per prompt file. Saving first copies the current files to <code>prompts_history/v{{ prompt_version }}/</code>, so earlier runs can be repeated with <code>--prompt-version</code>. Runs already made keep the prompt they used.{% if prompt_history_versions %} Saved versions: {% for v in prompt_history_versions %}v{{ v }}{{ ", " if not loop.last }}{% endfor %}.{% endif %}</p>
+    <form method="post" action="/prompts/save" class="stack" style="gap: var(--s-4);">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% for sec in prompt_sections %}
+      <div class="field">
+        <label for="sec-{{ sec.field }}">{{ sec.filename }}{% if not sec.exists %} (not in the folder yet){% endif %}</label>
+        <textarea id="sec-{{ sec.field }}" name="section_{{ sec.field }}" class="mono" rows="5">{{ sec.text }}</textarea>
+      </div>
+      {% endfor %}
+      <div class="btn-row"><button class="btn btn--primary" type="submit">Save prompt files</button></div>
+    </form>
+    {% else %}
+    <p class="hint">This project builds its prompt from <code>codebook.yaml</code>, so there are no prompt files to edit.</p>
+    {% endif %}
+  </section>
+
+  {% if codebook %}
+  <section class="card" aria-labelledby="examples-heading">
+    <h2 id="examples-heading">Examples</h2>
+    <p class="hint">Each example is a row id and an excerpt of that row's message as it would be sent (after any masking). Saving creates a new codebook version.</p>
+    <form method="post" action="/codebook/examples" class="stack" style="gap: var(--s-4);">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div id="example-rows" class="stack" style="gap: var(--s-3);">
+        {% for ex in example_rows %}
+        <div class="cat-row">
+          <div class="field"><label for="ex-cat-{{ loop.index0 }}">Category</label>
+            <select id="ex-cat-{{ loop.index0 }}" name="ex_category">
+              {% for n in category_names %}<option value="{{ n }}" {% if n == ex.category %}selected{% endif %}>{{ n }}</option>{% endfor %}
+            </select></div>
+          <div class="field"><label for="ex-text-{{ loop.index0 }}">Excerpt</label>
+            <input id="ex-text-{{ loop.index0 }}" type="text" name="ex_text" value="{{ ex.text }}"></div>
+          <div class="field"><label for="ex-id-{{ loop.index0 }}">Row id</label>
+            <input id="ex-id-{{ loop.index0 }}" type="number" name="ex_row_id" value="{{ ex.row_id }}" min="0"></div>
+          <button class="btn btn--secondary" type="button" onclick="this.closest('.cat-row').remove()">Remove example</button>
+        </div>
+        {% endfor %}
+      </div>
+      <template id="example-row-template">
+        <div class="cat-row">
+          <div class="field"><label>Category</label>
+            <select name="ex_category">{% for n in category_names %}<option value="{{ n }}">{{ n }}</option>{% endfor %}</select></div>
+          <div class="field"><label>Excerpt</label><input type="text" name="ex_text"></div>
+          <div class="field"><label>Row id</label><input type="number" name="ex_row_id" min="0"></div>
+          <button class="btn btn--secondary" type="button" onclick="this.closest('.cat-row').remove()">Remove example</button>
+        </div>
+      </template>
+      <div class="btn-row">
+        <button class="btn btn--primary" type="submit">Save examples</button>
+        <button class="btn btn--secondary" type="button" onclick="llmcoderAddExampleRow()">Add example</button>
+      </div>
+    </form>
+  </section>
+  {% endif %}
+
   <section class="card" aria-labelledby="prompt-rev-heading">
     <h2 id="prompt-rev-heading">Prompt review and effort suggestions</h2>
     <p class="hint">Checks assembled prompt sections and codebook rules against the bundled model guide before running a pilot.</p>

@@ -104,6 +104,8 @@ def _reproduce(specs: list[RunSpec], cap: float | None, batch: bool, subset_args
     if g.thinking:
         parts += ["--thinking", g.thinking]
     parts += ["--max-tokens", str(g.max_tokens)]
+    if s.prompt_version is not None and (Path(s.project_dir) / "prompts_history").is_dir():
+        parts += ["--prompt-version", str(s.prompt_version)]  # the project has saved versions: pin this one
     temps = [t for t in s.temperatures if t is not None]
     if temps:
         parts += ["--temp", *[str(t) for t in temps]]

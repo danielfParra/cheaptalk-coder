@@ -5,6 +5,7 @@ import getpass
 import json
 import os
 import sys
+import textwrap
 from datetime import date
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from llmcoder.project import (apply_pii_actions, check_prompts_fresh, codebook_s
                               load_project_sections, load_sendable_dataset, record_prompts_codebook, save_project,
                               scan_project)
 from llmcoder.prompt import STRATEGY_FOLDERS
+from llmcoder.prompt_versions import apply_suggestions, current_version, prompt_dir_for_version
 from llmcoder.providers import FatalError, make_provider, sdk_client
 from llmcoder.redact import redact
 from llmcoder.run import (RunLockedError, check_run_id, RunSpec, acquire_lock, effective_temperatures, load_spec,
@@ -222,8 +224,17 @@ def cmd_run(args) -> int:
     key = get_key(provider)
     dataset = load_sendable_dataset(project_dir, cfg, orig=load_project_dataset(cfg))
     chosen_ids, base_row_ids = _select_subset(args, project_dir, cfg, dataset)
-    check_prompts_fresh(project_dir, cfg, use_existing=args.use_existing_prompts)
-    sections = load_project_sections(project_dir, cfg)
+    if args.prompt_version is not None:  # an explicit saved version: run it as it was
+        vdir = prompt_dir_for_version(project_dir, args.prompt_version)
+        if any(p.name.lower() == "classificationtask.txt" for p in vdir.iterdir() if p.is_file()):
+            # used verbatim next to the codebook frozen into the run: same stale rule as the current prompts
+            check_prompts_fresh(project_dir, cfg, use_existing=args.use_existing_prompts)
+        sections = load_project_sections(project_dir, cfg, prompts_path=vdir)
+        prompt_version = args.prompt_version
+    else:
+        check_prompts_fresh(project_dir, cfg, use_existing=args.use_existing_prompts)
+        sections = load_project_sections(project_dir, cfg)
+        prompt_version = current_version(project_dir, cfg)
     cb_sha = codebook_sha256(project_dir)
     section_order = cfg.get("section_order", "code")
     eff_temps = temps or [None]
@@ -253,7 +264,8 @@ def cmd_run(args) -> int:
                              run_label=label, batch=args.batch, structured=args.structured,
                              cost_cap_usd=args.cap, label_aliases=cfg.get("label_aliases"),
                              section_order=section_order, row_ids=chosen_ids, excluded_run=args.exclude_run,
-                             base_row_ids=base_row_ids, codebook_sha256=cb_sha))
+                             base_row_ids=base_row_ids, codebook_sha256=cb_sha,
+                             prompt_version=prompt_version))
     # the same guards the web workbench uses: PII gate, cap, estimate, duplicate-submit, run lock
     def _show(pf) -> None:
         if args.batch:
@@ -617,12 +629,23 @@ def cmd_review_prompt(args) -> int:
     order = CODE_ORDER if cfg.get("section_order", "code") == "code" else MANUSCRIPT_ORDER
     prompt_text = assemble_prompt(sections, args.strategy, order=order)
     cb = load_codebook(project_dir) if (project_dir / "codebook.yaml").exists() else None
-    suggestions = review_prompt(prompt_text, model=args.model, strategy=args.strategy, codebook=cb)
+    suggestions = review_prompt(prompt_text, model=args.model, strategy=args.strategy, codebook=cb,
+                                sections=sections)
+    accepted = list(getattr(args, "apply", None) or [])
+    if accepted:
+        version = apply_suggestions(project_dir, suggestions, accepted)
+        print(f"Prompt version {version} saved; the original is in prompts_history/v{version - 1}/")
+        return 0
     if not suggestions:
         print(f"No prompt issues detected for {args.model} ({args.strategy}).")
         return 0
     for s in suggestions:
         print(f"[{s.severity}] {s.rule_id}: {s.message}\n  -> {s.suggestion}")
+        if s.before is not None and s.after is not None:
+            print(f"  before ({s.section}):\n{textwrap.indent(s.before, '    | ')}\n"
+                  f"  after:\n{textwrap.indent(s.after, '    | ')}\n"
+                  f"  apply with: llmcoder prompt review {args.project_dir} --model {args.model} "
+                  f"--apply {s.rule_id}")
     return 0
 
 
@@ -703,6 +726,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--use-existing-prompts", action="store_true",
                    help="run with prompts/ as they are even though codebook.yaml changed after they were "
                    "prepared (otherwise the run is refused as stale)")
+    s.add_argument("--prompt-version", type=int, metavar="K",
+                   help="run with saved prompt version K from prompts_history/vK/ instead of prompts/")
     s.add_argument("--rows", metavar="FILE", help="text or CSV file of row_ids to code")
     s.add_argument("--sample", type=int, metavar="N", help="sample N rows reproducibly")
     s.add_argument("--seed", type=int, default=42, help="random seed for --sample (default 42)")
@@ -818,6 +843,16 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--model", required=True)
     rp.add_argument("--strategy", default="zero-shot", choices=sorted(STRATEGY_FOLDERS))
     rp.set_defaults(func=cmd_review_prompt)
+
+    pr = sub.add_parser("prompt", help="review the prompt and save edited versions")
+    pr_sub = pr.add_subparsers(dest="prompt_command", required=True)
+    prr = pr_sub.add_parser("review", help="show suggestions with before/after; --apply saves a new prompt version")
+    prr.add_argument("project_dir")
+    prr.add_argument("--model", required=True)
+    prr.add_argument("--strategy", default="zero-shot", choices=sorted(STRATEGY_FOLDERS))
+    prr.add_argument("--apply", nargs="+", metavar="RULE_ID",
+                     help="apply these suggestions (the current prompts/ is saved first in prompts_history/)")
+    prr.set_defaults(func=cmd_review_prompt)
 
     se = sub.add_parser("suggest-effort", help="suggest starting reasoning effort/thinking level for a model")
     se.add_argument("--model", required=True)
