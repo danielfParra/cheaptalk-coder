@@ -6,6 +6,7 @@ import json
 import math
 import re
 import random
+from bisect import bisect_left
 from pathlib import Path
 
 import pandas as pd
@@ -78,6 +79,35 @@ def sample_row_ids(row_ids: list[int], n: int, seed: int = 42,
     for k in keys:
         chosen.extend(rng.sample(groups[k], alloc[k]))
     return sorted(chosen)
+
+
+def length_strata(rows, buckets: int = 3) -> dict[int, str]:
+    """Bucket each row ("L1", "L2", ...) by message character length (terciles by default).
+
+    Ties go to the lower bucket; with fewer distinct lengths than `buckets` the bucket count shrinks.
+    """
+    if not rows:
+        return {}
+    lens = {r.row_id: len(str(r.message)) for r in rows}
+    ordered = sorted(lens.values())
+    n = len(ordered)
+    top = ordered[-1]
+    cuts = sorted({ordered[math.ceil(i * n / buckets) - 1] for i in range(1, buckets)} - {top})
+    return {rid: f"L{bisect_left(cuts, ln) + 1}" for rid, ln in lens.items()}
+
+
+def sample_rows(rows, n: int, seed: int = 42, strata: dict[int, str] | None = None,
+                stratify_length: bool = False) -> list[int]:
+    """`sample_row_ids` over dataset rows, optionally stratified by message length (alone or with `strata`).
+
+    Lengths are those of `rows` (pass the sendable rows, so the buckets follow the text that is sent).
+    """
+    ids = [r.row_id for r in rows]
+    if stratify_length:
+        lens = length_strata(rows)
+        strata = ({rid: lens[rid] for rid in ids} if strata is None
+                  else {rid: f"{strata.get(rid, '')}|{lens[rid]}" for rid in ids})
+    return sample_row_ids(ids, n, seed, strata)
 
 
 def coded_row_ids_for_exclude(excl_dir: Path) -> set[int]:

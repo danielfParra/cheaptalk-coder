@@ -35,7 +35,7 @@ from llmcoder.providers import FatalError, make_provider, sdk_client
 from llmcoder.redact import redact
 from llmcoder.run import (RunLockedError, check_run_id, RunSpec, acquire_lock, effective_temperatures, load_spec,
                           run_dir, run_id, run_online, save_spec, start_background, write_manifest)
-from llmcoder.subset import coded_row_ids_for_exclude, load_row_ids_file, sample_row_ids
+from llmcoder.subset import coded_row_ids_for_exclude, load_row_ids_file, sample_rows
 
 PROVIDERS = ("claude", "chatgpt", "gemini")
 TEMP_CHOICES = "0, 0.1, 0.5, 1, 1.2"
@@ -163,6 +163,8 @@ def _select_subset(args, project_dir: Path, cfg: dict, dataset):
         raise SystemExit("--rows and --sample cannot be used together.")
     if args.stratify and args.sample is None:
         raise SystemExit("--stratify requires --sample.")
+    if args.stratify_length and args.sample is None:
+        raise SystemExit("--stratify-length requires --sample.")
     if args.exclude_run and args.sample is not None:
         raise SystemExit("--exclude-run cannot be combined with --sample.")
 
@@ -174,7 +176,7 @@ def _select_subset(args, project_dir: Path, cfg: dict, dataset):
         base_row_ids = list(chosen_ids)
     elif args.sample is not None:
         strata = load_column(Path(cfg["csv_path"]), cfg["message_col"], args.stratify) if args.stratify else None
-        chosen_ids = sample_row_ids([r.row_id for r in dataset.rows], args.sample, args.seed, strata)
+        chosen_ids = sample_rows(dataset.rows, args.sample, args.seed, strata, args.stratify_length)
 
     if args.exclude_run:
         excl_dir = check_run_id(project_dir, args.exclude_run)
@@ -196,6 +198,8 @@ def _subset_args(args) -> list[str] | None:
         out += ["--sample", str(args.sample), "--seed", str(args.seed)]
         if args.stratify:
             out += ["--stratify", args.stratify]
+        if args.stratify_length:
+            out += ["--stratify-length"]
     if args.exclude_run:
         out += ["--exclude-run", args.exclude_run]
     return out or None
@@ -698,6 +702,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--sample", type=int, metavar="N", help="sample N rows reproducibly")
     s.add_argument("--seed", type=int, default=42, help="random seed for --sample (default 42)")
     s.add_argument("--stratify", metavar="COL", help="CSV column to stratify --sample by")
+    s.add_argument("--stratify-length", action="store_true",
+                   help="also stratify --sample by message length (terciles); combines with --stratify")
     s.add_argument("--exclude-run", metavar="RUN_ID",
                    help="code all rows except those already coded in RUN_ID")
     s.set_defaults(func=cmd_run)

@@ -190,3 +190,84 @@ def test_exclude_run_complement_pending_guard_and_frozen_spec(tmp_path, monkeypa
     combo_dirs = [d for d in proj.glob("runs/*") if d not in (pilot_dir, rest_dir)]
     assert len(combo_dirs) == 1
     assert list(pd.read_csv(combo_dirs[0] / "results_line_tempdefault_modeuser.csv")["row_id"]) == [18, 19]
+
+
+# ---- Task 4: stratify by message length ----
+
+def _rows(lengths):
+    from llmcoder.dataset import Row
+    return [Row(row_id=i, message="x" * n, game=None) for i, n in enumerate(lengths)]
+
+
+def test_length_strata_terciles():
+    from llmcoder.subset import length_strata
+    rows = _rows(list(range(1, 10)))  # lengths 1..9
+    s = length_strata(rows)
+    assert [s[i] for i in range(9)] == ["L1"] * 3 + ["L2"] * 3 + ["L3"] * 3
+    # ties go to the lower bucket
+    s2 = length_strata(_rows([1, 2, 3, 3, 3, 9]))
+    assert s2[2] == s2[3] == s2[4] == "L2" or s2[2] == s2[3] == s2[4] == "L1"
+    assert s2[0] == "L1" and s2[5] == "L3"
+
+
+def test_length_strata_all_same_length():
+    from llmcoder.subset import length_strata, sample_rows
+    rows = _rows([5] * 10)
+    assert set(length_strata(rows).values()) == {"L1"}
+    assert len(sample_rows(rows, 4, 42, stratify_length=True)) == 4
+    two = length_strata(_rows([1, 1, 9, 9, 9, 9]))
+    assert set(two.values()) == {"L1", "L2"}
+
+
+def test_sample_with_length_reproducible():
+    from llmcoder.subset import sample_rows
+    rows = _rows([i % 17 + 1 for i in range(60)])
+    a = sample_rows(rows, 12, 42, stratify_length=True)
+    assert a == sample_rows(rows, 12, 42, stratify_length=True)
+    assert len(a) == 12
+    assert a != sample_rows(rows, 12, 43, stratify_length=True)
+    # fewer rows than strata: still exactly N
+    assert len(sample_rows(rows, 2, 42, stratify_length=True)) == 2
+    with pytest.raises(ValueError, match="between 1 and 60"):
+        sample_rows(rows, 61, 42, stratify_length=True)
+
+
+def test_sample_without_length_unchanged():
+    from llmcoder.subset import sample_row_ids, sample_rows
+    rows = _rows([i % 17 + 1 for i in range(60)])
+    ids = [r.row_id for r in rows]
+    assert sample_rows(rows, 10, 42) == sample_row_ids(ids, 10, 42)
+    assert sample_rows(rows, 10, 42) == sorted(random_sample(ids, 10, 42))
+    strata = {i: "AB"[i % 2] for i in ids}
+    assert sample_rows(rows, 10, 42, strata) == sample_row_ids(ids, 10, 42, strata)
+
+
+def random_sample(ids, n, seed):
+    import random
+    return random.Random(seed).sample(sorted(ids), n)
+
+
+def test_sample_combined_strata_counts():
+    from llmcoder.subset import length_strata, sample_rows
+    rows = _rows([(i % 9) + 1 for i in range(90)])
+    game = {r.row_id: "AB"[r.row_id % 2] for r in rows}
+    chosen = sample_rows(rows, 6, 42, game, stratify_length=True)
+    assert len(chosen) == 6
+    lens = length_strata(rows)
+    keys = {f"{game[i]}|{lens[i]}" for i in chosen}
+    assert len(keys) == 6  # every game x bucket stratum appears
+    only_len = sample_rows(rows, 3, 42, stratify_length=True)
+    assert {lens[i] for i in only_len} == {"L1", "L2", "L3"}
+
+
+def test_cli_stratify_length_parses(tmp_path, monkeypatch):
+    proj, _ = _init_project_with_strata(tmp_path, n=30)
+    _fake_online(monkeypatch, 6)
+    assert cli.main(["run", str(proj), "--model", "claude-haiku-5-5", "--strategy", "few-shot",
+                     "--foreground", "--sample", "6", "--seed", "3", "--stratify-length",
+                     "--stratify", "treat"]) == 0
+    (d,) = list(proj.glob("runs/*"))
+    assert len(pd.read_csv(d / "results_line_tempdefault_modeuser.csv")) == 6
+    with pytest.raises(SystemExit, match="--stratify-length requires --sample"):
+        cli.main(["run", str(proj), "--model", "claude-haiku-5-5", "--strategy", "few-shot",
+                  "--stratify-length"])
