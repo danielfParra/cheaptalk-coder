@@ -210,6 +210,50 @@ def subset_args(*, rows: str | None = None, sample: int | None = None, seed: int
     return out or None
 
 
+def _prompt_sha(sections, strategy: str, section_order: str) -> str:
+    import hashlib
+
+    from llmcoder.prompt import CODE_ORDER, MANUSCRIPT_ORDER, assemble_prompt
+
+    order = CODE_ORDER if section_order == "code" else MANUSCRIPT_ORDER
+    return hashlib.sha256(assemble_prompt(sections, strategy, order=order).encode("utf-8")).hexdigest()
+
+
+def prompt_mismatch_message(run_name: str, data: dict, sections, strategy: str, section_order: str,
+                            current_version: int | None, what: str) -> str | None:
+    """None when the run's assembled prompt equals the current one, else a message naming both versions and
+    shas. The run's own strategy and section order are used for its side, so the sha shown is the one in its
+    manifest, and coding the rest under another strategy is refused too."""
+    from llmcoder.prompt import PromptSections
+
+    old_sha = _prompt_sha(PromptSections(**data["sections"]), data.get("strategy", strategy),
+                          data.get("section_order", "code"))
+    new_sha = _prompt_sha(sections, strategy, section_order)
+    if old_sha == new_sha:
+        return None
+    pv = data.get("prompt_version")
+    old = f"version {pv}" if pv is not None else "an unknown version"
+    cur = f"version {current_version}" if current_version is not None else "the current version"
+    return (f"{what} {run_name} was set up with the prompt of {old} (sha {old_sha[:12]}), but the prompt "
+            f"you are running now is {cur} (sha {new_sha[:12]}). Mixing prompts would code the remaining rows "
+            "differently from the rows already coded. Run with the same prompt (for example "
+            "--prompt-version N, the version the earlier run used), or code every row in a new run.")
+
+
+def check_exclude_prompt(project_dir: Path, exclude_run: str, sections, strategy: str, section_order: str,
+                         current_version: int | None) -> None:
+    """Refuse --exclude-run when the current prompt text is not the one the excluded run was coded with."""
+    from llmcoder.run import check_run_id
+
+    spec_path = check_run_id(project_dir, exclude_run) / "spec.json"
+    if not spec_path.exists():
+        return  # coded_row_ids_for_exclude reports the missing run
+    msg = prompt_mismatch_message(exclude_run, json.loads(spec_path.read_text(encoding="utf-8")), sections,
+                                  strategy, section_order, current_version, "The excluded run")
+    if msg:
+        raise ValueError(msg)
+
+
 def find_exclude_run(project_dir: Path, exclude_run: str, generation, strategy: str, structured: bool,
                      section_order: str, batch: bool, temps: list, run_label: str, source_sha256: str,
                      base_row_ids: list[int] | None, codebook_sha: str | None = None):
@@ -237,7 +281,8 @@ def find_exclude_run(project_dir: Path, exclude_run: str, generation, strategy: 
     return None
 
 
-def reuse_exclude_run(project_dir: Path, exclude_run: str, chosen_ids: list[int], **settings):
+def reuse_exclude_run(project_dir: Path, exclude_run: str, chosen_ids: list[int], *, sections=None,
+                      current_version: int | None = None, **settings):
     """The shared --exclude-run reuse-or-refuse guard (CLI and web).
 
     Returns the frozen spec file's directory when the same settings already froze the same row list (reuse it,
@@ -248,6 +293,11 @@ def reuse_exclude_run(project_dir: Path, exclude_run: str, chosen_ids: list[int]
     if existing is None:
         return None
     ex_dir, ex_data = existing
+    if sections is not None:  # never resume a frozen run whose prompt text is not the current one
+        msg = prompt_mismatch_message(ex_dir.name, ex_data, sections, settings["strategy"],
+                                      settings["section_order"], current_version, "The frozen run")
+        if msg:
+            raise ValueError(msg)
     ex_ids = sorted(int(x) for x in (ex_data.get("row_ids") or []))
     if ex_ids != chosen_ids:
         raise ValueError(

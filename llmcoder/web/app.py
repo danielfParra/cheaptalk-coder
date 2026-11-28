@@ -68,7 +68,8 @@ from llmcoder.run import (
     start_background,
     write_manifest,
 )
-from llmcoder.subset import parse_row_ids_text, reuse_exclude_run, select_subset, subset_args
+from llmcoder.subset import (check_exclude_prompt, parse_row_ids_text, reuse_exclude_run, select_subset,
+                            subset_args)
 from llmcoder.dataset import subset_dataset
 
 _WEB_DIR = Path(__file__).resolve().parent
@@ -676,6 +677,9 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             rows_ids = parse_row_ids_text(str(form.get("rows_text") or ""), "the row list")
         if stratify and stratify not in csv_columns(Path(cfg["csv_path"])):
             raise ValueError(f"Column {stratify!r} is not in the data.")
+        if exclude_run:  # the rest of a pilot must be coded with the pilot's prompt text
+            check_exclude_prompt(project_dir, exclude_run, sections, strategy,
+                                 cfg.get("section_order", "code"), prompt_version)
         row_ids, base_row_ids, _ = select_subset(
             project_dir, cfg, ds, row_ids=rows_ids, sample=sample, seed=seed, stratify=stratify,
             stratify_length=strat_len, exclude_run=exclude_run)
@@ -697,7 +701,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
                     project_dir, exclude_run, row_ids, generation=generation, strategy=strategy,
                     structured=structured, section_order=section_order, batch=batch, temps=eff_temps,
                     run_label=f"run-{i}", source_sha256=ds.source_sha256, base_row_ids=base_row_ids,
-                    codebook_sha=cb_sha)
+                    codebook_sha=cb_sha, sections=sections, current_version=prompt_version)
                 if ex_dir is not None:
                     reused = load_spec(ex_dir / "spec.json")
                     reused.cost_cap_usd = cap

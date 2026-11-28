@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 
 from llmcoder.project import PROJECT_FILE, init_readme, load_project
+from llmcoder.prompt_versions import prompts_path
 from llmcoder.run import RunSpec, assembled_prompt
 
 BLOCK_START = "<!-- llmcoder:setup -->"
@@ -32,14 +33,21 @@ def kept_columns_line(cols: list[str]) -> str | None:
             "they are never sent.")
 
 
+# folder-name prefixes: OneDrive business ("OneDrive - Org"), OneDrive on macOS ("OneDrive-Personal"),
+# Google Drive for desktop on macOS ("GoogleDrive-account")
+_SYNCED_PREFIXES = {"onedrive -": "OneDrive", "onedrive-": "OneDrive", "googledrive-": "Google Drive"}
+_SYNCED["my drive"] = "Google Drive"  # Google Drive for desktop mounts the drive as "My Drive"
+
+
 def synced_folder_name(project_dir: Path) -> str | None:
     """Name of the sync service when the project path sits in Dropbox, OneDrive or Google Drive."""
     for part in Path(project_dir).resolve().parts:
         low = part.lower()
         if low in _SYNCED:
             return _SYNCED[low]
-        if low.startswith("onedrive -"):
-            return "OneDrive"
+        for prefix, name in _SYNCED_PREFIXES.items():
+            if low.startswith(prefix):
+                return name
     return None
 
 
@@ -104,8 +112,10 @@ def _reproduce(specs: list[RunSpec], cap: float | None, batch: bool, subset_args
     if g.thinking:
         parts += ["--thinking", g.thinking]
     parts += ["--max-tokens", str(g.max_tokens)]
-    if s.prompt_version is not None and (Path(s.project_dir) / "prompts_history").is_dir():
-        parts += ["--prompt-version", str(s.prompt_version)]  # the project has saved versions: pin this one
+    if s.prompt_version is not None and prompts_path(s.project_dir).is_dir():
+        # always pin the version when the project has prompt files: with no history yet, version 1 is the
+        # current prompts/, and the pin keeps the command on it after the first edit
+        parts += ["--prompt-version", str(s.prompt_version)]
     temps = [t for t in s.temperatures if t is not None]
     if temps:
         parts += ["--temp", *[str(t) for t in temps]]

@@ -38,7 +38,8 @@ from llmcoder.providers import FatalError, make_provider, sdk_client
 from llmcoder.redact import redact
 from llmcoder.run import (RunLockedError, check_run_id, RunSpec, acquire_lock, effective_temperatures, load_spec,
                           run_dir, run_id, run_online, save_spec, start_background, write_manifest)
-from llmcoder.subset import NothingToCode, load_row_ids_file, reuse_exclude_run, select_subset, subset_args
+from llmcoder.subset import (NothingToCode, check_exclude_prompt, load_row_ids_file, reuse_exclude_run,
+                            select_subset, subset_args)
 
 PROVIDERS = ("claude", "chatgpt", "gemini")
 TEMP_CHOICES = "0, 0.1, 0.5, 1, 1.2"
@@ -201,6 +202,12 @@ def cmd_run(args) -> int:
         prompt_version = current_version(project_dir, cfg)
     cb_sha = codebook_sha256(project_dir)
     section_order = cfg.get("section_order", "code")
+    if args.exclude_run:  # the rest of a pilot must be coded with the pilot's prompt text
+        try:
+            check_exclude_prompt(project_dir, args.exclude_run, sections, args.strategy, section_order,
+                                 prompt_version)
+        except ValueError as exc:
+            raise SystemExit(str(exc))
     eff_temps = temps or [None]
     specs: list[RunSpec] = []
     for n in range(1, args.runs + 1):
@@ -211,7 +218,8 @@ def cmd_run(args) -> int:
                                            strategy=args.strategy, structured=args.structured,
                                            section_order=section_order, batch=args.batch, temps=eff_temps,
                                            run_label=label, source_sha256=dataset.source_sha256,
-                                           base_row_ids=base_row_ids, codebook_sha=cb_sha)
+                                           base_row_ids=base_row_ids, codebook_sha=cb_sha,
+                                           sections=sections, current_version=prompt_version)
             except ValueError as exc:
                 raise SystemExit(str(exc))
             if ex_dir is not None:

@@ -37,6 +37,15 @@ def scan(texts: dict[int, str]) -> list[PiiHit]:
     return hits
 
 
+KIND_LABELS = {"email": "an email address", "id_number": "an ID-like number", "phone": "a phone number"}
+
+
+def describe_kinds(texts: dict[int, str]) -> str:
+    """Names the kinds of personal-data hits in `texts` (never the matched text); empty when there are none."""
+    kinds = sorted({h.kind for h in scan(texts)})
+    return " and ".join(KIND_LABELS[k] for k in kinds)
+
+
 def hits_digest(hits: list[PiiHit]) -> str:
     """Hash of the exact hits (row, kind, match): acceptance must not carry over when the hits change."""
     import hashlib

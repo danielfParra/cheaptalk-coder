@@ -11,6 +11,7 @@ import shutil
 from pathlib import Path
 
 from llmcoder.guidance import PromptSuggestion
+from llmcoder.pii import describe_kinds
 from llmcoder.project import load_project, record_prompts_codebook, save_project
 from llmcoder.prompt import _OPTIONAL, _REQUIRED
 
@@ -129,6 +130,10 @@ def write_sections(project_dir: Path, texts: dict[str, str], *, matches_codebook
         new = new.replace("\r\n", "\n")
         if new != old and not (existing is None and not new.strip()):
             changes.append((filename, existing, new, nl))
+    for filename, _existing, new, _nl in changes:  # §5.9.2: text that is sent with every row gets the same scan
+        if kinds := describe_kinds({0: new}):
+            raise ValueError(f"{filename} contains what looks like {kinds}; it would be sent to the provider with "
+                             "every row. Remove it; nothing was saved.")
     if not changes:
         if matches_codebook and (project_dir / "codebook.yaml").is_file():
             record_prompts_codebook(project_dir)
