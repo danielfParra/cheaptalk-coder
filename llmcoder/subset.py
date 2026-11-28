@@ -154,6 +154,10 @@ def coded_row_ids_for_exclude(excl_dir: Path) -> set[int]:
     return set.intersection(*per_token.values()) if per_token else set()
 
 
+class NothingToCode(ValueError):
+    """--exclude-run leaves no rows (the CLI exits with this message)."""
+
+
 def select_subset(project_dir: Path, cfg: dict, dataset, *, row_ids: list[int] | None = None,
                   sample: int | None = None, seed: int = 42, stratify: str | None = None,
                   stratify_length: bool = False, exclude_run: str | None = None):
@@ -161,7 +165,8 @@ def select_subset(project_dir: Path, cfg: dict, dataset, *, row_ids: list[int] |
 
     Returns (chosen_ids, base_row_ids, n_excluded): `chosen_ids` None means all rows; `base_row_ids` is the
     explicit `row_ids` list (None otherwise); `n_excluded` is None unless `exclude_run` is given.
-    Raises ValueError (or FileNotFoundError) with a plain message; the caller decides how to show it.
+    Raises ValueError (NothingToCode when no rows are left) or FileNotFoundError with a plain message;
+    the caller decides how to show it.
     """
     from llmcoder.dataset import load_column, subset_dataset
     from llmcoder.run import check_run_id
@@ -183,7 +188,7 @@ def select_subset(project_dir: Path, cfg: dict, dataset, *, row_ids: list[int] |
         base = chosen_ids if chosen_ids is not None else [r.row_id for r in dataset.rows]
         chosen_ids = sorted(rid for rid in base if rid not in excluded)
         if not chosen_ids:
-            raise SystemExit(f"Nothing to code: every row was already coded in {exclude_run}.")
+            raise NothingToCode(f"Nothing to code: every row was already coded in {exclude_run}.")
     return chosen_ids, base_row_ids, n_excluded
 
 
@@ -203,3 +208,50 @@ def subset_args(*, rows: str | None = None, sample: int | None = None, seed: int
     if exclude_run:
         out += ["--exclude-run", exclude_run]
     return out or None
+
+
+def find_exclude_run(project_dir: Path, exclude_run: str, generation, strategy: str, structured: bool,
+                     section_order: str, batch: bool, temps: list, run_label: str, source_sha256: str,
+                     base_row_ids: list[int] | None, codebook_sha: str | None = None):
+    """(run dir, spec dict) of the run already frozen for these exact --exclude-run settings, else None."""
+    import dataclasses
+
+    gen_d = dataclasses.asdict(generation)
+    for d in sorted(p for p in (Path(project_dir) / "runs").glob("*") if p.is_dir()):
+        sp = d / "spec.json"
+        if not sp.exists():
+            continue
+        data = json.loads(sp.read_text(encoding="utf-8"))
+        if (data.get("excluded_run") == exclude_run
+                and data.get("base_row_ids") == base_row_ids
+                and data.get("generation") == gen_d
+                and data.get("strategy") == strategy
+                and data.get("structured") == structured
+                and data.get("section_order", "code") == section_order
+                and data.get("batch") == batch
+                and data.get("temperatures") == temps
+                and data.get("run_label") == run_label
+                and data.get("codebook_sha256") == codebook_sha
+                and (data.get("dataset") or {}).get("source_sha256") == source_sha256):
+            return d, data
+    return None
+
+
+def reuse_exclude_run(project_dir: Path, exclude_run: str, chosen_ids: list[int], **settings):
+    """The shared --exclude-run reuse-or-refuse guard (CLI and web).
+
+    Returns the frozen spec file's directory when the same settings already froze the same row list (reuse it,
+    create nothing), None when there is no such run, and raises ValueError when the excluded run has coded more
+    rows since, so a second paid run would be created.
+    """
+    existing = find_exclude_run(project_dir, exclude_run, **settings)
+    if existing is None:
+        return None
+    ex_dir, ex_data = existing
+    ex_ids = sorted(int(x) for x in (ex_data.get("row_ids") or []))
+    if ex_ids != chosen_ids:
+        raise ValueError(
+            f"Refusing to create a second run for --exclude-run {exclude_run}: "
+            f"existing run {ex_dir.name} already froze its row list with these settings. "
+            f"Resume or inspect {ex_dir.name} instead.")
+    return ex_dir

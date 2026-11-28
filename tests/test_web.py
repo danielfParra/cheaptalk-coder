@@ -359,3 +359,76 @@ def test_serve_ipv6_url(web_project, monkeypatch):
     serve(web_project, host="::1", port=8123)
     serve(web_project, host="127.0.0.1", port=8123)
     assert opened == ["http://[::1]:8123/", "http://127.0.0.1:8123/"]
+
+
+def _start_ready(monkeypatch, project):
+    from llmcoder.project import apply_pii_actions
+    from llmcoder.web import app as webapp
+    apply_pii_actions(project, mask=True, exclude_rows=[])  # passes the personal-data gate
+    monkeypatch.setattr(webapp, "get_key", lambda _p: "sk-test")
+    started = []
+    monkeypatch.setattr(webapp, "start_background", lambda *a, **k: started.append(a) or 1)
+    return started
+
+
+def _pilot(web_project, rows):
+    """A finished pilot run that coded only `rows` of the 3-row project."""
+    from llmcoder.project import load_sendable_dataset
+    cfg = load_project(web_project)
+    ds = load_sendable_dataset(web_project, cfg)
+    spec = RunSpec(web_project, ds, load_prompt_dir(web_project / "prompts"), "few-shot", ["a", "b"],
+                   GenerationConfig("claude-haiku-5-5", "low", "adaptive"), [None], run_label="pilot")
+    rdir = web_project / "runs" / "pilot"
+    rdir.mkdir(parents=True)
+    save_spec(spec, rdir / "spec.json")
+    rf = ResultFile(rdir / result_filename(None, batch=False), ["a", "b"], ["subj"])
+
+    def add(ids):
+        rf.append([make_row({"a": 1, "b": 0}, ds.rows[i], ["subj"]) for i in ids])
+
+    add(rows)
+    return add
+
+
+def test_web_exclude_run_reuse_or_refuse(web_project, monkeypatch):
+    started = _start_ready(monkeypatch, web_project)
+    add = _pilot(web_project, [0])
+    client = web_client(web_project)
+    data = {"model": "claude-haiku-5-5", "strategy": "few-shot", "subset_mode": "exclude", "exclude_run": "pilot"}
+    before = {p.name for p in (web_project / "runs").iterdir()}
+    first = client.post("/runs/start", data=data)
+    assert first.status_code == 200, first.text
+    made = {p.name for p in (web_project / "runs").iterdir()} - before
+    assert len(made) == 1
+    (rid,) = made
+    spec = json.loads((web_project / "runs" / rid / "spec.json").read_text(encoding="utf-8"))
+    assert spec["row_ids"] == [1, 2] and spec["excluded_run"] == "pilot"
+    # same state again: the frozen run is reused, no second run folder
+    again = client.post("/runs/start", data=data)
+    assert again.status_code == 200 and rid in again.text
+    assert {p.name for p in (web_project / "runs").iterdir()} == before | made
+    # the excluded run coded more rows since: refuse, naming the existing run
+    add([1])
+    for route in ("/runs/estimate", "/runs/start"):
+        bad = client.post(route, data=data)
+        assert bad.status_code == 400 and rid in bad.text and "second run" in bad.text
+    assert {p.name for p in (web_project / "runs").iterdir()} == before | made
+
+
+def test_web_rows_mode_readme_and_mode_mismatch(web_project, monkeypatch):
+    _start_ready(monkeypatch, web_project)
+    client = web_client(web_project)
+    data = {"model": "claude-haiku-5-5", "strategy": "few-shot", "subset_mode": "rows", "rows_text": "2\n0"}
+    r0 = client.post("/runs/start", data=data); assert r0.status_code == 200, r0.text
+    (f,) = (web_project / "subsets").glob("rows-*.txt")
+    assert f.read_text(encoding="utf-8").split() == ["0", "2"]
+    assert f"--rows subsets/{f.name}" in (web_project / "README.md").read_text(encoding="utf-8")
+    assert not (web_project / "subset_rows.txt").exists()
+    # a different list gets its own file
+    client.post("/runs/start", data={**data, "rows_text": "1"})
+    assert len(list((web_project / "subsets").glob("rows-*.txt"))) == 2
+    # a filled field with the subset left on All rows is refused, not ignored
+    for extra in ({"sample_n": "2"}, {"rows_text": "1"}):
+        r = client.post("/runs/estimate", data={"model": "claude-haiku-5-5", "strategy": "few-shot",
+                                                "subset_mode": "none", **extra})
+        assert r.status_code == 400 and "subset" in r.text

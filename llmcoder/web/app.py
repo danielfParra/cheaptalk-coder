@@ -1,6 +1,7 @@
 """Localhost FastAPI + Jinja2 + htmx workbench for llmcoder (`llmcoder serve`)."""
 from __future__ import annotations
 
+import hashlib
 import hmac
 import html
 import json
@@ -61,12 +62,13 @@ from llmcoder.run import (
     acquire_lock,
     check_run_id,
     effective_temperatures,
+    load_spec,
     run_id as compute_run_id,
     save_spec,
     start_background,
     write_manifest,
 )
-from llmcoder.subset import parse_row_ids_text, select_subset, subset_args
+from llmcoder.subset import parse_row_ids_text, reuse_exclude_run, select_subset, subset_args
 from llmcoder.dataset import subset_dataset
 
 _WEB_DIR = Path(__file__).resolve().parent
@@ -662,6 +664,9 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         stratify = (str(form.get("stratify_col") or "").strip() or None) if mode == "sample" else None
         strat_len = bool(form.get("stratify_length")) and mode == "sample"
         exclude_run = (str(form.get("exclude_run") or "").strip() or None) if mode == "exclude" else None
+        if mode == "none" and (str(form.get("sample_n") or "").strip() or str(form.get("rows_text") or "").strip()):
+            raise ValueError("A sample size or row list is filled in, but the subset is set to All rows. "
+                             "Pick the subset mode (sample or only these row_ids), or clear the field.")
         if mode == "sample" and sample is None:
             raise ValueError("Enter the sample size, or choose another row subset.")
         if mode == "exclude" and exclude_run is None:
@@ -676,14 +681,29 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             stratify_length=strat_len, exclude_run=exclude_run)
         if row_ids is not None:
             ds = subset_dataset(ds, row_ids)
-        sub_args = subset_args(rows=("subset_rows.txt" if mode == "rows" else None),
+        rows_rel = None
+        if mode == "rows":  # keyed by the sorted ids, so each distinct list keeps its own file
+            rows_rel = f"subsets/rows-{hashlib.sha256(chr(10).join(map(str, rows_ids)).encode()).hexdigest()[:12]}.txt"
+        sub_args = subset_args(rows=rows_rel,
                                sample=sample if mode == "sample" else None, seed=seed,
                                stratify=stratify, stratify_length=strat_len, exclude_run=exclude_run)
 
         eff_temps = temps or [None]
         section_order = cfg.get("section_order", "code")
-        specs = [
-            RunSpec(
+        specs = []
+        for i in range(1, runs_count + 1):
+            if exclude_run:  # the CLI's guard: reuse the frozen run, or refuse a second paid one
+                ex_dir = reuse_exclude_run(
+                    project_dir, exclude_run, row_ids, generation=generation, strategy=strategy,
+                    structured=structured, section_order=section_order, batch=batch, temps=eff_temps,
+                    run_label=f"run-{i}", source_sha256=ds.source_sha256, base_row_ids=base_row_ids,
+                    codebook_sha=cb_sha)
+                if ex_dir is not None:
+                    reused = load_spec(ex_dir / "spec.json")
+                    reused.cost_cap_usd = cap
+                    specs.append(reused)
+                    continue
+            specs.append(RunSpec(
                 project_dir=project_dir,
                 dataset=ds,
                 sections=sections,
@@ -702,9 +722,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
                 base_row_ids=base_row_ids,
                 codebook_sha256=cb_sha,
                 prompt_version=prompt_version,
-            )
-            for i in range(1, runs_count + 1)
-        ]
+            ))
         return specs, batch, expected_out, sub_args
 
     @app.get("/runs", response_class=HTMLResponse)
@@ -777,7 +795,8 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
                       yes=bool(form.get("confirm")), web=True, expected_output_tokens=expected_out)
             panel = data_panel(project_dir, specs, batch=batch)
             if specs[0].base_row_ids is not None:  # a pasted row list: save it so the reproduce command can read it
-                rows_file = project_dir / "subset_rows.txt"
+                rows_file = project_dir / next(a for a in sub_args if a.startswith("subsets/"))
+                rows_file.parent.mkdir(exist_ok=True)
                 tmp = rows_file.with_name(rows_file.name + ".tmp")
                 tmp.write_text("\n".join(str(i) for i in specs[0].base_row_ids) + "\n", encoding="utf-8")
                 os.replace(tmp, rows_file)

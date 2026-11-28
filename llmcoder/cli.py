@@ -38,7 +38,7 @@ from llmcoder.providers import FatalError, make_provider, sdk_client
 from llmcoder.redact import redact
 from llmcoder.run import (RunLockedError, check_run_id, RunSpec, acquire_lock, effective_temperatures, load_spec,
                           run_dir, run_id, run_online, save_spec, start_background, write_manifest)
-from llmcoder.subset import load_row_ids_file, select_subset, subset_args
+from llmcoder.subset import NothingToCode, load_row_ids_file, reuse_exclude_run, select_subset, subset_args
 
 PROVIDERS = ("claude", "chatgpt", "gemini")
 TEMP_CHOICES = "0, 0.1, 0.5, 1, 1.2"
@@ -136,31 +136,6 @@ def _pii_gate(project_dir: Path, cfg: dict, accept: bool) -> None:
     check_pii(project_dir, cfg, accept)
 
 
-def _find_exclude_run(project_dir: Path, exclude_run: str, generation: GenerationConfig,
-                      strategy: str, structured: bool, section_order: str, batch: bool,
-                      temps: list, run_label: str, source_sha256: str, base_row_ids: list[int] | None,
-                      codebook_sha: str | None = None):
-    gen_d = dataclasses.asdict(generation)
-    for d in _run_dirs(project_dir):
-        sp = d / "spec.json"
-        if not sp.exists():
-            continue
-        data = json.loads(sp.read_text(encoding="utf-8"))
-        if (data.get("excluded_run") == exclude_run
-                and data.get("base_row_ids") == base_row_ids
-                and data.get("generation") == gen_d
-                and data.get("strategy") == strategy
-                and data.get("structured") == structured
-                and data.get("section_order", "code") == section_order
-                and data.get("batch") == batch
-                and data.get("temperatures") == temps
-                and data.get("run_label") == run_label
-                and data.get("codebook_sha256") == codebook_sha
-                and (data.get("dataset") or {}).get("source_sha256") == source_sha256):
-            return d, data
-    return None
-
-
 def _select_subset(args, project_dir: Path, cfg: dict, dataset):
     if args.rows and args.sample is not None:
         raise SystemExit("--rows and --sample cannot be used together.")
@@ -171,10 +146,13 @@ def _select_subset(args, project_dir: Path, cfg: dict, dataset):
     if args.exclude_run and args.sample is not None:
         raise SystemExit("--exclude-run cannot be combined with --sample.")
 
-    chosen_ids, base_row_ids, n_excluded = select_subset(
-        project_dir, cfg, dataset, row_ids=load_row_ids_file(Path(args.rows)) if args.rows else None,
-        sample=args.sample, seed=args.seed, stratify=args.stratify,
-        stratify_length=args.stratify_length, exclude_run=args.exclude_run)
+    try:
+        chosen_ids, base_row_ids, n_excluded = select_subset(
+            project_dir, cfg, dataset, row_ids=load_row_ids_file(Path(args.rows)) if args.rows else None,
+            sample=args.sample, seed=args.seed, stratify=args.stratify,
+            stratify_length=args.stratify_length, exclude_run=args.exclude_run)
+    except NothingToCode as exc:
+        raise SystemExit(str(exc))
     if n_excluded is not None:
         print(f"Excluding {n_excluded} rows already coded in {args.exclude_run}")
     return chosen_ids, base_row_ids
@@ -228,18 +206,15 @@ def cmd_run(args) -> int:
     for n in range(1, args.runs + 1):
         label = f"run-{n}"
         if args.exclude_run:
-            existing = _find_exclude_run(project_dir, args.exclude_run, generation, args.strategy,
-                                         args.structured, section_order, args.batch, eff_temps,
-                                         label, dataset.source_sha256, base_row_ids, cb_sha)
-            if existing is not None:
-                ex_dir, ex_data = existing
-                ex_ids = sorted(int(x) for x in (ex_data.get("row_ids") or []))
-                if ex_ids != chosen_ids:
-                    raise SystemExit(
-                        f"Refusing to create a second run for --exclude-run {args.exclude_run}: "
-                        f"existing run {ex_dir.name} already froze its row list with these settings. "
-                        f"Resume or inspect {ex_dir.name} instead."
-                    )
+            try:
+                ex_dir = reuse_exclude_run(project_dir, args.exclude_run, chosen_ids, generation=generation,
+                                           strategy=args.strategy, structured=args.structured,
+                                           section_order=section_order, batch=args.batch, temps=eff_temps,
+                                           run_label=label, source_sha256=dataset.source_sha256,
+                                           base_row_ids=base_row_ids, codebook_sha=cb_sha)
+            except ValueError as exc:
+                raise SystemExit(str(exc))
+            if ex_dir is not None:
                 reused = load_spec(ex_dir / "spec.json")
                 reused.cost_cap_usd = args.cap
                 specs.append(reused)
