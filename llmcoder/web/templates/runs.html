@@ -11,19 +11,10 @@
 <div class="stack">
   <section class="card card--surface" aria-labelledby="data-flow-heading">
     <h2 id="data-flow-heading">Where your data goes</h2>
-    <div class="grid-2">
-      <div>
-        <p style="margin: 0 0 var(--s-2);"><strong>Transmitted to your chosen provider only:</strong> <span class="mono">{{ cfg.message_col }}</span>{% if cfg.game_col %} and <span class="mono">{{ cfg.game_col }}</span>{% endif %} ({{ total_rows }} rows, or selected pilot sample).</p>
-        <p class="hint" style="margin: 0;">Kept strictly on this machine: <span class="mono">{{ cfg.keep_cols | join(", ") if cfg.keep_cols else "none" }}</span>. API keys live in your OS keychain and are never logged or shown here.</p>
-      </div>
-      <div>
-        <p style="margin: 0 0 var(--s-2);"><strong>Copies to keep in mind:</strong></p>
-        <ul style="margin: 0; padding-inline-start: 20px; font-size: 14px; color: var(--muted);">
-          <li>Provider API retention & batch result files remain on the provider's servers under their API terms.</li>
-          <li>Cloud-synced project folders (Dropbox, OneDrive) store another copy of project CSVs and manifests.</li>
-        </ul>
-      </div>
-    </div>
+    <ul class="data-panel" style="margin: 0; padding-inline-start: 20px; font-size: 14px;">
+      {% for line in panel %}<li>{{ line }}</li>{% endfor %}
+    </ul>
+    <p class="hint" style="margin: var(--s-2) 0 0;">Kept strictly on this machine: <span class="mono">{{ cfg.keep_cols | join(", ") if cfg.keep_cols else "none" }}</span>. The exact columns and row count per provider appear when you press Estimate cost. API keys live in your OS keychain and are never logged or shown here.</p>
   </section>
 
   {% if not pii_ok %}

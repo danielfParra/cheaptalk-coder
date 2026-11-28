@@ -18,6 +18,7 @@ from llmcoder.codebook import (check_result_file, codebook_history, export_categ
 from llmcoder.create import (DEFAULT_MAX_INPUT_TOKENS, add_instruction, check_creation_estimate,
                              create_categories, estimate_creation, load_create_prompt, load_instructions,
                              plan_chunks, write_chunks)
+from llmcoder.dataflow import data_panel, write_setup_summary
 from llmcoder.dataset import csv_columns, load_column, subset_dataset
 from llmcoder.export import ExportConflictError, paper_layout
 from llmcoder.guidance import (DecisionEntry, model_guide_stale_warning, record_decision, review_prompt,
@@ -186,6 +187,20 @@ def _select_subset(args, project_dir: Path, cfg: dict, dataset):
     return chosen_ids, base_row_ids
 
 
+def _subset_args(args) -> list[str] | None:
+    """The row-subset flags as given, for the README's reproduce command (None: all rows or --exclude-run)."""
+    out: list[str] = []
+    if args.rows:
+        out += ["--rows", str(args.rows)]
+    if args.sample is not None:
+        out += ["--sample", str(args.sample), "--seed", str(args.seed)]
+        if args.stratify:
+            out += ["--stratify", args.stratify]
+    if args.exclude_run:
+        out += ["--exclude-run", args.exclude_run]
+    return out or None
+
+
 def cmd_run(args) -> int:
     if args.runs < 1:
         raise SystemExit("--runs must be at least 1.")
@@ -245,6 +260,9 @@ def cmd_run(args) -> int:
               yes=args.yes, expected_output_tokens=args.expected_output_tokens, report=_show)
     if args.batch and pf.needs_confirm:  # only reached with --yes
         print(pf.warning)
+    for line in data_panel(project_dir, specs, batch=args.batch):  # after the guards, before any start/submit
+        print(line)
+    write_setup_summary(project_dir, specs, batch=args.batch, cap=args.cap, subset_args=_subset_args(args))
     client = sdk_client(provider, key) if args.batch else None
     live = make_provider(provider, key) if args.foreground and not args.batch else None
     for spec in specs:

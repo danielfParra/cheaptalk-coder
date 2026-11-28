@@ -16,3 +16,8 @@
   </div>
   {% endif %}
 {% endif %}
+{% if panel %}
+<ul class="hint data-panel" style="margin: var(--s-2) 0 0; padding-inline-start: 20px;">
+  {% for line in panel %}<li>{{ line }}</li>{% endfor %}
+</ul>
+{% endif %}

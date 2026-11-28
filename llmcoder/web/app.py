@@ -23,6 +23,7 @@ from llmcoder.batch import submit_batch
 from llmcoder.catalog import MODELS
 from llmcoder.codebook import Category, Codebook, CodebookError, Rule, codebook_history, load_codebook, write_codebook
 from llmcoder.create import estimate_creation, load_create_prompt, load_instructions, plan_chunks
+from llmcoder.dataflow import data_panel, write_setup_summary
 from llmcoder.dataset import csv_columns, load_column
 from llmcoder.export import paper_layout
 from llmcoder.guidance import review_prompt, suggest_effort
@@ -551,6 +552,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             "models": MODELS,
             "strategies": sorted(STRATEGY_FOLDERS),
             "runs": _run_table_rows(project_dir),
+            "panel": data_panel(project_dir, [], batch=False),
             "paper_results": PAPER_RESULTS,
             "paper_results_date": PAPER_RESULTS_DATE,
             "paper_results_note": format_paper_results_markdown(),
@@ -582,7 +584,8 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             specs, batch = _build_run_specs_from_form(form)
             pf = estimate_specs(specs, batch=batch, cap=specs[0].cost_cap_usd)
             return _TEMPLATES.TemplateResponse(
-                request, "_estimate.html", {"est": _estimate_ctx(pf, specs), "started_msg": "", "error": ""}
+                request, "_estimate.html", {"est": _estimate_ctx(pf, specs), "started_msg": "", "error": "",
+                 "panel": data_panel(project_dir, specs, batch=batch)}
             )
         except (SystemExit, ValueError, FileNotFoundError, KeyError) as exc:
             return _TEMPLATES.TemplateResponse(
@@ -600,6 +603,10 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             # duplicate-submit and run lock. Nothing is written or sent before they pass.
             guard_run(project_dir, cfg, specs, batch=batch, cap=specs[0].cost_cap_usd,
                       yes=bool(form.get("confirm")), web=True)
+            panel = data_panel(project_dir, specs, batch=batch)
+            write_setup_summary(project_dir, specs, batch=batch, cap=specs[0].cost_cap_usd,
+                                subset_args=(["--sample", str(len(specs[0].row_ids)), "--seed", "42"]
+                                             if specs[0].row_ids is not None else None))
             provider = specs[0].generation.spec.provider
             key = get_key(provider)
             started: list[str] = []
@@ -620,7 +627,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             return _TEMPLATES.TemplateResponse(
                 request,
                 "_estimate.html",
-                {"est": None, "started_msg": "Started: " + ", ".join(started), "error": ""},
+                {"est": None, "started_msg": "Started: " + ", ".join(started), "error": "", "panel": panel},
             )
         except (Exception, SystemExit) as exc:  # shown to the user: never raw (an SDK error may echo a key or request)
             return _TEMPLATES.TemplateResponse(

@@ -10,6 +10,7 @@ description: >-
 
 Honest privacy rule: **"Your data goes only to the model providers you choose. We never receive it."**
 Never describe cloud API runs as "offline" or "local model execution".
+Set `LLMCODER_SKILL=1` in the environment of every `llmcoder` command you run, so the data panel mentions your own conversation logs.
 
 ## Routing Table
 
