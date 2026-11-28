@@ -20,46 +20,51 @@ class ModelSpec:
     default_max_tokens: int = 8192  # suggested starting value; Gemini 4 thinking counts against output
     structured_output: str = "optional"  # or "recommended": prefer it over prompt-only JSON
     status: str = "current"  # current, preview, or shutdown:YYYY-MM-DD
+    context_tokens: int = 200_000  # prompt + output window; 200K is the fallback when the reference gives none
 
 
 # Gemini 4: thinking cannot be turned off and counts against output, so give it room.
 GEMINI4 = dict(max_tokens=65536, default_max_tokens=32768, structured_output="recommended")
 GPT62 = dict(structured_output="recommended")
+# Context windows from docs/specs/2026-11-26-model-api-reference.md (the table headers; notes override).
+CLAUDE_CTX = dict(context_tokens=1_000_000)  # section 1 header: "1M context"
+OPENAI_CTX = dict(context_tokens=1_050_000)  # section 2 header: "1.05M context"
+GEMINI_CTX = dict(context_tokens=1_048_576)  # section 3 header: "1,048,576 context"
 
 MODELS = {
-    "gpt-6-luna": ModelSpec("chatgpt", ("none",) + EFFORTS, "low", "none"),
-    "gpt-6.1-sol": ModelSpec("chatgpt", EFFORTS, "low"),
-    "gpt-6.1-terra": ModelSpec("chatgpt", ("none",) + EFFORTS, "low", "none"),
-    "gpt-6-astra": ModelSpec("chatgpt", EFFORTS, "low"),
-    "gpt-5.4-mini": ModelSpec("chatgpt", ("none", "low", "medium", "high", "xhigh"), "none", "none"),
-    "gpt-5.4": ModelSpec("chatgpt", ("none", "low", "medium", "high", "xhigh"), "none", "none"),
-    "gpt-5.2": ModelSpec("chatgpt", ("none", "low", "medium", "high", "xhigh"), "none", "none"),
-    "gpt-6.2-astra": ModelSpec("chatgpt", EFFORTS, "low", **GPT62),
-    "gpt-6.2-sol": ModelSpec("chatgpt", EFFORTS, "low", **GPT62),
-    "gpt-6-sol": ModelSpec("chatgpt", ("none",) + EFFORTS, "medium", "none"),
-    "gpt-5.6-sol": ModelSpec("chatgpt", ("none",) + EFFORTS, "medium", "none"),
-    "gpt-5.6-terra": ModelSpec("chatgpt", ("none",) + EFFORTS, "medium", "none"),
-    "gpt-5.6-luna": ModelSpec("chatgpt", ("none",) + EFFORTS, "medium", "none"),
-    "gpt-5.5": ModelSpec("chatgpt", ("none", "low", "medium", "high", "xhigh"), "medium", "none"),
-    "gemini-4-neon": ModelSpec("gemini", ("low", "medium", "high", "xhigh"), "high", **GEMINI4),
-    "gemini-4-hydrogen": ModelSpec("gemini", ("low", "medium", "high", "xhigh"), "high", **GEMINI4),
-    "gemini-4-carbon": ModelSpec("gemini", ("low", "medium", "high"), "medium", **GEMINI4),
-    "gemini-3.6-flash": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "medium"),
+    "gpt-6-luna": ModelSpec("chatgpt", ("none",) + EFFORTS, "low", "none", **OPENAI_CTX),
+    "gpt-6.1-sol": ModelSpec("chatgpt", EFFORTS, "low", **OPENAI_CTX),
+    "gpt-6.1-terra": ModelSpec("chatgpt", ("none",) + EFFORTS, "low", "none", **OPENAI_CTX),
+    "gpt-6-astra": ModelSpec("chatgpt", EFFORTS, "low", **OPENAI_CTX),
+    "gpt-5.4-mini": ModelSpec("chatgpt", ("none", "low", "medium", "high", "xhigh"), "none", "none", context_tokens=400_000),
+    "gpt-5.4": ModelSpec("chatgpt", ("none", "low", "medium", "high", "xhigh"), "none", "none", **OPENAI_CTX),
+    "gpt-5.2": ModelSpec("chatgpt", ("none", "low", "medium", "high", "xhigh"), "none", "none", context_tokens=200_000),  # FALLBACK: gpt-5.2 is not in the reference tables
+    "gpt-6.2-astra": ModelSpec("chatgpt", EFFORTS, "low", **GPT62, **OPENAI_CTX),
+    "gpt-6.2-sol": ModelSpec("chatgpt", EFFORTS, "low", **GPT62, **OPENAI_CTX),
+    "gpt-6-sol": ModelSpec("chatgpt", ("none",) + EFFORTS, "medium", "none", **OPENAI_CTX),
+    "gpt-5.6-sol": ModelSpec("chatgpt", ("none",) + EFFORTS, "medium", "none", **OPENAI_CTX),
+    "gpt-5.6-terra": ModelSpec("chatgpt", ("none",) + EFFORTS, "medium", "none", **OPENAI_CTX),
+    "gpt-5.6-luna": ModelSpec("chatgpt", ("none",) + EFFORTS, "medium", "none", **OPENAI_CTX),
+    "gpt-5.5": ModelSpec("chatgpt", ("none", "low", "medium", "high", "xhigh"), "medium", "none", **OPENAI_CTX),
+    "gemini-4-neon": ModelSpec("gemini", ("low", "medium", "high", "xhigh"), "high", **GEMINI4, **GEMINI_CTX),
+    "gemini-4-hydrogen": ModelSpec("gemini", ("low", "medium", "high", "xhigh"), "high", **GEMINI4, **GEMINI_CTX),
+    "gemini-4-carbon": ModelSpec("gemini", ("low", "medium", "high"), "medium", **GEMINI4, **GEMINI_CTX),
+    "gemini-3.6-flash": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "medium", **GEMINI_CTX),
     "gemini-3.1-flash-lite": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "minimal",
-                                       status="shutdown:2027-05-07"),
-    "gemini-3.8-flash": ModelSpec("gemini", ("low", "medium", "high"), "medium"),
-    "gemini-4-argon": ModelSpec("gemini", ("low", "medium", "high"), "medium", **GEMINI4),
-    "gemini-3.5-flash-lite": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "minimal"),
-    "gemini-3.1-pro-preview": ModelSpec("gemini", ("low", "medium", "high"), "high", status="preview"),
-    "gemini-3-flash-preview": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "high", status="preview"),
-    "claude-sonnet-5-5": ModelSpec("claude", EFFORTS, "high", thinking_modes=("adaptive", "between_tools")),
-    "claude-haiku-5-5": ModelSpec("claude", EFFORTS, "medium", thinking_modes=("adaptive", "disabled")),
-    "claude-opus-5-5": ModelSpec("claude", EFFORTS, "medium", thinking_modes=("adaptive",)),
-    "claude-fable-5-2": ModelSpec("claude", EFFORTS, "high", thinking_modes=("adaptive",)),
-    "claude-fable-5-1": ModelSpec("claude", EFFORTS, "high", thinking_modes=("adaptive",)),
-    "claude-sonnet-4-6": ModelSpec("claude", ("low", "medium", "high", "max"), "high", "disabled", ("adaptive", "disabled")),
-    "claude-opus-4-6": ModelSpec("claude", ("low", "medium", "high", "max"), "high", "disabled", ("adaptive", "disabled")),
-    "claude-haiku-4-5-20251001": ModelSpec("claude", (), "", "always", ("disabled",)),
+                                       status="shutdown:2027-05-07", **GEMINI_CTX),
+    "gemini-3.8-flash": ModelSpec("gemini", ("low", "medium", "high"), "medium", **GEMINI_CTX),
+    "gemini-4-argon": ModelSpec("gemini", ("low", "medium", "high"), "medium", **GEMINI4, **GEMINI_CTX),
+    "gemini-3.5-flash-lite": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "minimal", **GEMINI_CTX),
+    "gemini-3.1-pro-preview": ModelSpec("gemini", ("low", "medium", "high"), "high", status="preview", **GEMINI_CTX),
+    "gemini-3-flash-preview": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "high", status="preview", **GEMINI_CTX),
+    "claude-sonnet-5-5": ModelSpec("claude", EFFORTS, "high", thinking_modes=("adaptive", "between_tools"), **CLAUDE_CTX),
+    "claude-haiku-5-5": ModelSpec("claude", EFFORTS, "medium", thinking_modes=("adaptive", "disabled"), **CLAUDE_CTX),
+    "claude-opus-5-5": ModelSpec("claude", EFFORTS, "medium", thinking_modes=("adaptive",), **CLAUDE_CTX),
+    "claude-fable-5-2": ModelSpec("claude", EFFORTS, "high", thinking_modes=("adaptive",), **CLAUDE_CTX),
+    "claude-fable-5-1": ModelSpec("claude", EFFORTS, "high", thinking_modes=("adaptive",), **CLAUDE_CTX),
+    "claude-sonnet-4-6": ModelSpec("claude", ("low", "medium", "high", "max"), "high", "disabled", ("adaptive", "disabled"), **CLAUDE_CTX),
+    "claude-opus-4-6": ModelSpec("claude", ("low", "medium", "high", "max"), "high", "disabled", ("adaptive", "disabled"), **CLAUDE_CTX),
+    "claude-haiku-4-5-20251001": ModelSpec("claude", (), "", "always", ("disabled",), context_tokens=200_000),
 }
 
 

@@ -16,7 +16,7 @@ from llmcoder.catalog import MODELS, GenerationConfig
 from llmcoder.codebook import (check_result_file, codebook_history, export_categories_csv, load_codebook,
                                load_codebook_file, render_constraints, write_codebook)
 from llmcoder.create import (DEFAULT_MAX_INPUT_TOKENS, add_instruction, check_creation_estimate,
-                             create_categories, estimate_creation, load_create_prompt, load_instructions,
+                             create_categories, estimate_creation, input_budget, load_create_prompt, load_instructions,
                              plan_chunks, write_chunks)
 from llmcoder.dataflow import data_panel, write_setup_summary
 from llmcoder.dataset import csv_columns, load_column, subset_dataset
@@ -519,7 +519,11 @@ def _creation_context(project_dir: Path, group_col: str | None, cfg: dict | None
 def cmd_create_plan(args) -> int:
     project_dir = Path(args.project_dir).resolve()
     _, dataset, prompt, group_values = _creation_context(project_dir, args.group_col)
-    plan = plan_chunks(dataset, prompt, max_input_tokens=args.max_input_tokens, group_values=group_values)
+    generation = resolve_generation(args.model, None, None, [], None) if args.model else None
+    budget = args.max_input_tokens
+    if budget is None:
+        budget = input_budget(generation.model, generation.max_tokens) if generation else DEFAULT_MAX_INPUT_TOKENS
+    plan = plan_chunks(dataset, prompt, max_input_tokens=budget, group_values=group_values)
     mode = "single-pass" if plan.single_pass else f"chunked ({len(plan.chunks)} chunks + 1 merge pass)"
     print(
         f"Creation plan: {plan.total_rows} rows, prompt ~{plan.est_prompt_tokens} tokens, "
@@ -528,8 +532,7 @@ def cmd_create_plan(args) -> int:
     for ch in plan.chunks:
         ginfo = f", {len(ch.group_keys)} group(s)" if ch.group_keys else ""
         print(f"  chunk {ch.index + 1}: {len(ch.row_ids)} rows{ginfo}, ~{ch.est_tokens} tokens")
-    if args.model:
-        generation = resolve_generation(args.model, None, None, [], None)
+    if generation:
         print(estimate_creation(plan, prompt, generation).line())
     if args.write_chunks:
         out_dir = Path(args.write_chunks).resolve()
@@ -549,7 +552,10 @@ def cmd_create_run(args) -> int:
     cfg, dataset, prompt, group_values = _creation_context(project_dir, args.group_col, cfg)
     temps = args.temp or []
     generation = resolve_generation(args.model, args.effort, args.thinking, temps, args.max_tokens)
-    plan = plan_chunks(dataset, prompt, max_input_tokens=args.max_input_tokens, group_values=group_values)
+    budget = args.max_input_tokens
+    if budget is None:
+        budget = input_budget(generation.model, generation.max_tokens)
+    plan = plan_chunks(dataset, prompt, max_input_tokens=budget, group_values=group_values)
     est = estimate_creation(plan, prompt, generation, n_temps=len(temps) if temps else 1)
     print(est.line())  # shown before any call, and before the key is even read
     check_creation_estimate(est, args.cap, args.yes)
@@ -564,7 +570,7 @@ def cmd_create_run(args) -> int:
             generation,
             live,
             temperatures=temps or None,
-            max_input_tokens=args.max_input_tokens,
+            max_input_tokens=budget,
             group_values=group_values,
             group_col=args.group_col,
             overlap=args.overlap,
@@ -765,7 +771,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     cp = cr_sub.add_parser("plan", help="estimate token budget and chunking plan without API calls")
     cp.add_argument("project_dir")
-    cp.add_argument("--max-input-tokens", type=int, default=DEFAULT_MAX_INPUT_TOKENS, metavar="N")
+    cp.add_argument("--max-input-tokens", type=int, default=None, metavar="N",
+                    help="prompt-token budget per call (default: from the model's context size with --model, else 80000)")
     cp.add_argument("--group-col", metavar="COL", help="CSV column used to keep conversations/groups together")
     cp.add_argument("--model", help="also print a dollar estimate for this model (no call is made)")
     cp.add_argument("--write-chunks", metavar="DIR", help="export prompt.txt, chunk files, and plan.json")
@@ -778,7 +785,8 @@ def build_parser() -> argparse.ArgumentParser:
     cr.add_argument("--thinking")
     cr.add_argument("--max-tokens", type=int, metavar="N")
     cr.add_argument("--temp", type=_temp, nargs="+", help=f"temperatures (e.g. {TEMP_CHOICES})")
-    cr.add_argument("--max-input-tokens", type=int, default=DEFAULT_MAX_INPUT_TOKENS, metavar="N")
+    cr.add_argument("--max-input-tokens", type=int, default=None, metavar="N",
+                    help="prompt-token budget per call (default: 80%% of the model's context minus max tokens)")
     cr.add_argument("--group-col", metavar="COL", help="CSV column used to keep conversations/groups together")
     cr.add_argument("--overlap", choices=("multi_label", "single_label"), default="multi_label")
     cr.add_argument("--cap", type=float, help="USD cap; stops before submitting calls once reached")

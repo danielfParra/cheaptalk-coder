@@ -1,17 +1,20 @@
 """Offline unit and CLI tests for Core C category creation (`llmcoder.create`)."""
+import dataclasses
 import json
 
 import pandas as pd
 import pytest
 
 from llmcoder import cli, prices
-from llmcoder.catalog import GenerationConfig
+from llmcoder.catalog import MODELS, GenerationConfig
 from llmcoder.codebook import Category, Codebook, load_codebook, write_codebook
 from llmcoder.create import (
     DATA_NOT_INSTRUCTIONS_NOTE,
     add_instruction,
     create_categories,
     estimate_tokens,
+    estimate_creation,
+    input_budget,
     load_create_prompt,
     load_instructions,
     parse_categories_response,
@@ -40,8 +43,8 @@ def test_instructions_add_and_load_sorted_and_filtered(tmp_path):
     a_file = src / "01_first.txt"
     b_file.write_text("Beta instructions.", encoding="utf-8")
     a_file.write_text("Alpha instructions.", encoding="utf-8")
-    pdf = src / "notes.pdf"
-    pdf.write_bytes(b"%PDF-1.4")
+    docx = src / "notes.docx"
+    docx.write_bytes(b"PK")
 
     p1 = add_instruction(proj, b_file)
     p2 = add_instruction(proj, a_file)
@@ -57,8 +60,8 @@ def test_instructions_add_and_load_sorted_and_filtered(tmp_path):
     assert loaded.index("01_first.txt") < loaded.index("02_second.md")
     assert "ignored.json" not in loaded
 
-    with pytest.raises(ValueError, match="\\.txt and \\.md"):
-        add_instruction(proj, pdf)
+    with pytest.raises(ValueError, match="\\.txt, \\.md and \\.pdf"):
+        add_instruction(proj, docx)
     with pytest.raises(FileNotFoundError):
         add_instruction(proj, src / "missing.txt")
     assert load_instructions(tmp_path / "empty_proj") == ""
@@ -368,3 +371,106 @@ def test_cli_instructions_add_create_plan_and_create_run(tmp_path, monkeypatch, 
         cli.main(["create", "run", str(proj), "--model", "claude-haiku-5-5"])
     # Unreferenced `prices` import check (no-op safety)
     assert prices.PRICES
+
+
+# ---------------------------------------------------------------- Task 3: model budget and PDF instructions
+def _make_pdf(path, text):
+    pypdf = pytest.importorskip("pypdf")
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+    w = pypdf.PdfWriter()
+    page = w.add_blank_page(width=300, height=300)
+    if text:
+        font = DictionaryObject({NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type1"),
+                                 NameObject("/BaseFont"): NameObject("/Helvetica")})
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): w._add_object(font)})})
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 20 150 Td ({text}) Tj ET".encode("latin-1"))
+        page[NameObject("/Contents")] = w._add_object(stream)
+    with open(path, "wb") as fh:
+        w.write(fh)
+    return path
+
+
+def test_every_model_has_context_tokens():
+    for name, spec in MODELS.items():
+        assert isinstance(spec.context_tokens, int) and spec.context_tokens > 0, name
+
+
+def test_input_budget_haiku():
+    assert MODELS["claude-haiku-5-5"].context_tokens == 1_000_000
+    assert input_budget("claude-haiku-5-5", 8192) == int((1_000_000 - 8192) * 0.8)
+    assert input_budget("gpt-5.4-mini", 8192) == int((400_000 - 8192) * 0.8)
+
+
+def test_create_uses_model_budget(tmp_path, monkeypatch, capsys):
+    ds, _ = _make_grouped_dataset(tmp_path)
+    prompts = write_prompts(tmp_path / "prompts_src")
+    proj = tmp_path / "proj"
+    assert cli.main(["init", str(proj), "--csv", str(ds.source_path), "--message-col", "msg", "--game-col", "game",
+                     "--prompts", str(prompts), "--labels", "a,b"]) == 0
+    capsys.readouterr()
+    spec = MODELS["claude-haiku-5-5"]
+    # a context that leaves an input budget of about 450 tokens after the default 8192 output tokens
+    monkeypatch.setitem(MODELS, "claude-haiku-5-5", dataclasses.replace(spec, context_tokens=8192 + 563))
+    assert cli.main(["create", "plan", str(proj), "--model", "claude-haiku-5-5"]) == 0
+    out = capsys.readouterr().out
+    assert "max_input_tokens=450" in out and "chunked" in out
+    # an explicit --max-input-tokens overrides the model budget
+    assert cli.main(["create", "plan", str(proj), "--model", "claude-haiku-5-5", "--max-input-tokens", "50000"]) == 0
+    out = capsys.readouterr().out
+    assert "max_input_tokens=50000" in out and "single-pass" in out
+
+
+def test_haiku_long_prompt_priced_per_call_with_one_line():
+    from llmcoder.create import CreationPlan, MessageChunk
+    gen = GenerationConfig("claude-haiku-5-5", "low", "adaptive", 1000)
+    def plan(*sizes):
+        chunks = [MessageChunk(i, [i], [], "x" * (2 * n), n) for i, n in enumerate(sizes)]
+        return CreationPlan(len(chunks), 0, sum(sizes), 10**7, False, chunks)
+    line = "Some calls exceed 100K prompt tokens and are billed at the higher Haiku 5.5 rate; the estimate uses it."
+    small = estimate_creation(plan(1000, 2000), "", gen)
+    assert line not in small.line()
+    big = estimate_creation(plan(150_000), "", gen)  # chunk 150K + merge call
+    assert big.line().count(line) == 1
+    assert big.per_call_usd[0] == pytest.approx((150_000 * 0.50 + 1000 * 2.50) / 1e6)
+    assert big.per_call_usd[1] == pytest.approx((4000 * 0.10 + 1000 * 0.50) / 1e6)
+
+
+def test_pdf_instruction_extracted(tmp_path):
+    pytest.importorskip("pypdf")
+    proj = tmp_path / "proj"
+    pdf = _make_pdf(tmp_path / "Protocol.pdf", "Subjects bargain over ten points")
+    out = add_instruction(proj, pdf)
+    assert out == proj / "instructions" / "Protocol.pdf" and out.exists()
+    txt = proj / "instructions" / "Protocol.txt"
+    assert "Subjects bargain over ten points" in txt.read_text(encoding="utf-8")
+    loaded = load_instructions(proj)
+    assert "--- Protocol.txt ---" in loaded and "Subjects bargain over ten points" in loaded
+    assert "Protocol.pdf" not in loaded
+
+
+def test_pdf_without_text_refused(tmp_path):
+    pytest.importorskip("pypdf")
+    proj = tmp_path / "proj"
+    pdf = _make_pdf(tmp_path / "scan.pdf", "")
+    with pytest.raises(ValueError, match=r"No text found in scan\.pdf \(is it a scanned image\?\)\. "
+                                          r"Save the instructions as \.txt instead\."):
+        add_instruction(proj, pdf)
+    assert not (proj / "instructions").exists() or not list((proj / "instructions").iterdir())
+
+
+def test_pdf_missing_dependency_message(tmp_path, monkeypatch):
+    import builtins
+    real_import = builtins.__import__
+
+    def fake_import(name, *a, **k):
+        if name == "pypdf" or name.startswith("pypdf."):
+            raise ImportError("no pypdf")
+        return real_import(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    pdf = tmp_path / "x.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    with pytest.raises(ImportError, match=r"PDF instructions need: pip install 'llmcoder\[pdf\]'"):
+        add_instruction(tmp_path / "proj", pdf)
