@@ -117,6 +117,25 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
   `is_ethics`); `uninformative`, which the prompt's `format.txt` also asks for, has no human column in
   `real_answers.csv`.
 
+## Notes on the spec-gaps additions
+
+- `raw_responses.jsonl` (per run, `llmcoder/rawlog.py`) is an extra file. Result CSV names, columns and row
+  order do not change. It holds one JSON line per outcome with status `ok`, `rule_violation`, `parse_error`
+  or `api_error`, the raw text, token counts, violations and a timestamp. Rule-violation rows are still
+  written to the result CSV, as the paper does. A retried row appends another line, so readers take the last
+  line per (`row_id`, temperature). `api_error` lines have an empty raw text; the error text is in
+  `errors.jsonl`. Status uses the codebook frozen into the run folder at creation, not the current project
+  codebook. Projects without a codebook or without rules never get `rule_violation`.
+- Prompt versions (`llmcoder/prompt_versions.py`): run ids depend on the prompt text only, never on the
+  version number, so a run id changes only when the prompt text changes. `run --prompt-version K` reproduces
+  the old run id. The manifest records `prompt_version` and `prompt_sha256`. History lives in
+  `prompts_history/v{n}/`.
+- Data panel (`llmcoder/dataflow.py`): printed before every run (CLI and web) after the guards pass. Its first
+  line is exactly "Your data goes only to the model providers you choose. We never receive it." It does not
+  change any result file. The README setup block sits between `<!-- llmcoder:setup -->` markers.
+- `--stratify-length` samples a pilot by length terciles of the sent text. Plain `--sample` output is
+  unchanged.
+
 ## To fill after the live check
 
 Run (USER ONLY; spends API credits):
