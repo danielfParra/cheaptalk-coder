@@ -80,7 +80,7 @@
         <div class="form-grid">
           <div class="field">
             <label for="plan-budget">Max input tokens per request</label>
-            <input id="plan-budget" type="number" name="max_input_tokens" value="80000" min="500" step="500" required aria-invalid="false">
+            <input id="plan-budget" type="number" name="max_input_tokens" value="" placeholder="automatic (from the model)" min="500" step="500" aria-invalid="false">
           </div>
           <div class="field">
             <label for="plan-group">Grouping column (optional)</label>
@@ -131,7 +131,8 @@
       {% for sec in prompt_sections %}
       <div class="field">
         <label for="sec-{{ sec.field }}">{{ sec.filename }}{% if not sec.exists %} (not in the folder yet){% endif %}</label>
-        <textarea id="sec-{{ sec.field }}" name="section_{{ sec.field }}" class="mono" rows="5">{{ sec.text }}</textarea>
+        <textarea id="sec-{{ sec.field }}" name="section_{{ sec.field }}" class="mono" rows="5">
+{{ sec.text }}</textarea>
       </div>
       {% endfor %}
       <label><input type="checkbox" name="matches_codebook" value="1"> These prompts match the current codebook (clears the stale-prompt warning)</label>

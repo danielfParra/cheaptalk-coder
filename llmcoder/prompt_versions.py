@@ -129,6 +129,8 @@ def write_sections(project_dir: Path, texts: dict[str, str], *, matches_codebook
         old, nl = _read_text(existing) if existing else ("", "\n")
         new = new.replace("\r\n", "\n")
         if new != old and not (existing is None and not new.strip()):
+            if field in _REQUIRED and not new.strip():
+                raise ValueError(f"{filename} is a required section and cannot be empty; nothing was saved.")
             changes.append((filename, existing, new, nl))
     for filename, _existing, new, _nl in changes:  # §5.9.2: text that is sent with every row gets the same scan
         if kinds := describe_kinds({0: new}):

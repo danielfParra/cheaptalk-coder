@@ -159,9 +159,21 @@ def _select_subset(args, project_dir: Path, cfg: dict, dataset):
     return chosen_ids, base_row_ids
 
 
-def _subset_args(args) -> list[str] | None:
+def _rows_arg(rows: str | None, project_dir: Path) -> str | None:
+    """The --rows path for the README, which says to run from the project folder: relative to the project when
+    the file sits inside it, otherwise absolute."""
+    if not rows:
+        return None
+    p = Path(rows).resolve()
+    try:
+        return p.relative_to(Path(project_dir).resolve()).as_posix()
+    except ValueError:
+        return str(p)
+
+
+def _subset_args(args, project_dir: Path) -> list[str] | None:
     """The row-subset flags as given, for the README's reproduce command (None: all rows or --exclude-run)."""
-    return subset_args(rows=args.rows, sample=args.sample, seed=args.seed, stratify=args.stratify,
+    return subset_args(rows=_rows_arg(args.rows, project_dir), sample=args.sample, seed=args.seed, stratify=args.stratify,
                        stratify_length=args.stratify_length, exclude_run=args.exclude_run)
 
 
@@ -247,16 +259,20 @@ def cmd_run(args) -> int:
         print(pf.warning)
     for line in data_panel(project_dir, specs, batch=args.batch):  # after the guards, before any start/submit
         print(line)
-    write_setup_summary(project_dir, specs, batch=args.batch, cap=args.cap, subset_args=_subset_args(args))
+    for spec in specs:  # lock check and frozen spec first, so a refused run never leaves a README behind
+        directory = run_dir(spec)
+        if not args.batch:
+            with acquire_lock(directory):  # RunLockedError (names run.lock) if a run is already live
+                pass
+        save_spec(spec, directory / "spec.json")
+    write_setup_summary(project_dir, specs, batch=args.batch, cap=args.cap,
+                        subset_args=_subset_args(args, project_dir),
+                        use_existing_prompts=bool(args.use_existing_prompts))
     client = sdk_client(provider, key) if args.batch else None
     live = make_provider(provider, key) if args.foreground and not args.batch else None
     for spec in specs:
         directory = run_dir(spec)
         spec_path = directory / "spec.json"
-        if not args.batch:
-            with acquire_lock(directory):  # RunLockedError (names run.lock) if a run is already live
-                pass
-        save_spec(spec, spec_path)
         rid = run_id(spec)
         if args.batch:
             write_manifest(spec, directory)
@@ -378,10 +394,11 @@ def cmd_agree(args) -> int:
         files.update({f"{rid}/{f.name}": f for f in found})
     table = agreement_table(files, cfg["label_keys"])
     messages = {r.row_id: r.message for r in load_sendable_dataset(project_dir, cfg).rows}  # masked text only
+    dis = disagreements(files, cfg["label_keys"], messages)  # once: written to disagreements.csv and counted
     path = write_agreement(table, project_dir / "agreement", files=files,
-                           label_keys=cfg["label_keys"], messages=messages)
+                           label_keys=cfg["label_keys"], messages=messages, dis=dis)
     print(table.to_string(index=False))
-    counts = disagreements(files, cfg["label_keys"], {})["category"].value_counts()
+    counts = dis["category"].value_counts()
     print("Disagreements per category: " + ", ".join(
         f"{k}: {int(counts.get(k, 0))}" for k in cfg["label_keys"]))
     print(f"Saved: {path}")

@@ -103,7 +103,8 @@ def _sha12(text: str | None) -> str:
     return text[:12] if text else "none"
 
 
-def _reproduce(specs: list[RunSpec], cap: float | None, batch: bool, subset_args: list[str] | None) -> str:
+def _reproduce(specs: list[RunSpec], cap: float | None, batch: bool, subset_args: list[str] | None,
+               use_existing_prompts: bool = False) -> str:
     s = specs[0]
     g = s.generation
     parts = ["llmcoder", "run", ".", "--model", g.model, "--strategy", s.strategy]
@@ -116,6 +117,8 @@ def _reproduce(specs: list[RunSpec], cap: float | None, batch: bool, subset_args
         # always pin the version when the project has prompt files: with no history yet, version 1 is the
         # current prompts/, and the pin keeps the command on it after the first edit
         parts += ["--prompt-version", str(s.prompt_version)]
+    if use_existing_prompts:
+        parts.append("--use-existing-prompts")
     temps = [t for t in s.temperatures if t is not None]
     if temps:
         parts += ["--temp", *[str(t) for t in temps]]
@@ -135,7 +138,7 @@ def _reproduce(specs: list[RunSpec], cap: float | None, batch: bool, subset_args
 
 
 def _block(project_dir: Path, specs: list[RunSpec], batch: bool, cap: float | None,
-           subset_args: list[str] | None) -> str:
+           subset_args: list[str] | None, use_existing_prompts: bool = False) -> str:
     out = [BLOCK_START, "", "## Setup summary", ""]
     for s in specs:
         g = s.generation
@@ -160,19 +163,19 @@ def _block(project_dir: Path, specs: list[RunSpec], batch: bool, cap: float | No
     out += ["## Where your data goes", ""]
     out += [f"- {line}" for line in data_panel(project_dir, specs, batch=batch)]
     out += ["", "## How to reproduce", "", "Run this from the project folder:", "",
-            "```", _reproduce(specs, cap, batch, subset_args), "```",
+            "```", _reproduce(specs, cap, batch, subset_args, use_existing_prompts), "```",
             "", BLOCK_END]
     return "\n".join(out)
 
 
 def write_setup_summary(project_dir: Path, specs: list[RunSpec], *, batch: bool, cap: float | None,
-                        subset_args: list[str] | None = None) -> Path:
+                        subset_args: list[str] | None = None, use_existing_prompts: bool = False) -> Path:
     """`subset_args`: the row-subset flags used (for example ["--sample", "50", "--seed", "7"]), so the
     reproduce command picks the same rows. None: all rows (or --exclude-run, which the spec carries)."""
     project_dir = Path(project_dir)
     path = init_readme(project_dir)
     text = path.read_text(encoding="utf-8")
-    block = _block(project_dir.resolve(), specs, batch, cap, subset_args)
+    block = _block(project_dir.resolve(), specs, batch, cap, subset_args, use_existing_prompts)
     a, b = text.find(BLOCK_START), text.find(BLOCK_END)
     if a != -1 and b > a:
         text = text[:a] + block + text[b + len(BLOCK_END):]

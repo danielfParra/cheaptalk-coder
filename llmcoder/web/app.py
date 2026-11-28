@@ -25,7 +25,8 @@ from llmcoder.agreement import agreement_table, disagreements, write_agreement
 from llmcoder.batch import submit_batch
 from llmcoder.catalog import MODELS
 from llmcoder.codebook import Category, Codebook, CodebookError, Example, Rule, codebook_history, load_codebook, write_codebook
-from llmcoder.create import estimate_creation, load_create_prompt, load_instructions, plan_chunks
+from llmcoder.create import (DEFAULT_MAX_INPUT_TOKENS, estimate_creation, input_budget, load_create_prompt,
+                             load_instructions, plan_chunks)
 from llmcoder.dataflow import data_panel, kept_columns, kept_columns_line, write_setup_summary
 from llmcoder.dataset import csv_columns, load_column
 from llmcoder.export import paper_layout
@@ -460,7 +461,17 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         cfg = load_project(project_dir)
         ds = load_sendable_dataset(project_dir, cfg)
         try:
-            max_in = int(str(form.get("max_input_tokens") or "80000").strip())
+            from llmcoder.cli import resolve_generation
+
+            model = str(form.get("model") or "").strip()
+            generation = resolve_generation(model, None, None, [], None) if model else None
+            max_in_raw = str(form.get("max_input_tokens") or "").strip()
+            if max_in_raw:
+                max_in = int(max_in_raw)
+            elif generation:  # the same budget `create run` uses for this model
+                max_in = input_budget(generation.model, generation.max_tokens)
+            else:
+                max_in = DEFAULT_MAX_INPUT_TOKENS
             group_col = str(form.get("group_col") or "").strip() or None
             group_vals = (
                 load_column(Path(cfg["csv_path"]), cfg["message_col"], group_col) if group_col else None
@@ -469,11 +480,8 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             prompt = load_create_prompt(pdir if pdir.is_dir() else None, instructions=load_instructions(project_dir))
             plan = plan_chunks(ds, prompt, max_input_tokens=max_in, group_values=group_vals)
             est_line = ""
-            model = str(form.get("model") or "").strip()
-            if model:  # dollar estimate before any call (creation itself runs from the CLI or the agent)
-                from llmcoder.cli import resolve_generation
-
-                est_line = estimate_creation(plan, prompt, resolve_generation(model, None, None, [], None)).line()
+            if generation:  # dollar estimate before any call (creation itself runs from the CLI or the agent)
+                est_line = estimate_creation(plan, prompt, generation).line()
             return _TEMPLATES.TemplateResponse(
                 request, "_create_plan.html", {"plan": plan, "error": "", "est_line": est_line}
             )
@@ -804,18 +812,20 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
                 tmp = rows_file.with_name(rows_file.name + ".tmp")
                 tmp.write_text("\n".join(str(i) for i in specs[0].base_row_ids) + "\n", encoding="utf-8")
                 os.replace(tmp, rows_file)
-            write_setup_summary(project_dir, specs, batch=batch, cap=specs[0].cost_cap_usd,
-                                subset_args=sub_args)
             provider = specs[0].generation.spec.provider
             key = get_key(provider)
+            for spec in specs:
+                rdir = project_dir / "runs" / compute_run_id(spec)
+                with acquire_lock(rdir):  # never overwrite the spec of a live worker
+                    save_spec(spec, rdir / "spec.json")
+                    write_manifest(spec, rdir)
+            write_setup_summary(project_dir, specs, batch=batch, cap=specs[0].cost_cap_usd,
+                                subset_args=sub_args, use_existing_prompts=bool(form.get("use_existing_prompts")))
             started: list[str] = []
             client = sdk_client(provider, key) if batch else None
             for spec in specs:
                 rid = compute_run_id(spec)
                 rdir = project_dir / "runs" / rid
-                with acquire_lock(rdir):  # never overwrite the spec of a live worker
-                    save_spec(spec, rdir / "spec.json")
-                    write_manifest(spec, rdir)
                 if batch:
                     for t in effective_temperatures(spec):
                         bid = submit_batch(spec, t, client)

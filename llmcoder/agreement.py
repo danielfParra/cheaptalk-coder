@@ -111,7 +111,7 @@ def disagreements(files: dict[str, Path], label_keys: list[str], messages: dict[
 
 def write_agreement(df: pd.DataFrame, out_dir: Path, *, files: dict[str, Path] | None = None,
                     label_keys: list[str] | None = None,
-                    messages: dict[int, str] | None = None) -> Path:
+                    messages: dict[int, str] | None = None, dis: pd.DataFrame | None = None) -> Path:
     """Write df to out_dir/agreement.csv (creating out_dir) and return the path.
 
     With `files` and `label_keys` it also writes disagreements.csv next to it.
@@ -121,7 +121,8 @@ def write_agreement(df: pd.DataFrame, out_dir: Path, *, files: dict[str, Path] |
     path = out_dir / "agreement.csv"
     df.to_csv(path, index=False)
     if files is not None and label_keys is not None:
-        dis = disagreements(files, label_keys, messages or {})
+        if dis is None:
+            dis = disagreements(files, label_keys, messages or {})
         tmp = out_dir / "disagreements.csv.tmp"
         dis.to_csv(tmp, index=False, encoding="utf-8")
         os.replace(tmp, out_dir / "disagreements.csv")
