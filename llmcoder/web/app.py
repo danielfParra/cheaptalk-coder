@@ -513,7 +513,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         form = await request.form()
         texts: dict[str, str] = {}
         for key in form.keys():
-            if key == "csrf_token":
+            if key in ("csrf_token", "matches_codebook"):
                 continue
             field = key[len("section_"):] if key.startswith("section_") else None
             if field not in SECTION_FILES:  # file names never come from the form: known fields only
@@ -524,12 +524,14 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             texts[field] = str(form.get(key) or "")
         try:
             before = current_version(project_dir)
-            version = write_sections(project_dir, texts)
+            version = write_sections(project_dir, texts, matches_codebook=bool(form.get("matches_codebook")))
         except (ValueError, OSError) as exc:
             return _TEMPLATES.TemplateResponse(
                 request, "codebook.html", _codebook_ctx(project_dir, str(exc), status_err=True), status_code=400)
         msg = ("No prompt text changed; nothing was saved." if version == before else
                f"Prompt version {version} saved; the original is in prompts_history/v{version - 1}/.")
+        if form.get("matches_codebook"):
+            msg += " Marked as matching the current codebook."
         return _TEMPLATES.TemplateResponse(request, "codebook.html", _codebook_ctx(project_dir, msg))
 
     @app.post("/prompts/apply", response_class=HTMLResponse)
@@ -546,8 +548,9 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             suggestions = review_prompt(assemble_prompt(sections, strategy, order=order), model=model,
                                         strategy=strategy, codebook=cb, sections=sections)
             version = apply_suggestions(project_dir, suggestions, accepted)
-        except (ValueError, FileNotFoundError) as exc:
-            return HTMLResponse(f'<div class="alert alert--danger">{html.escape(str(exc))}</div>', status_code=400)
+        except (ValueError, OSError) as exc:  # FileNotFoundError and a file locked by sync are OSError
+            return HTMLResponse(f'<div class="alert alert--danger">{html.escape(redact(str(exc) or type(exc).__name__))}</div>',
+                                status_code=400)
         if not accepted:
             return HTMLResponse('<div class="alert alert--ok">Nothing accepted; the prompt is unchanged.</div>')
         return HTMLResponse(f'<div class="alert alert--ok">Prompt version {version} saved; the original is in '
@@ -583,6 +586,12 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             if not rid_raw:  # a text-only example (no row link) has nothing to check against
                 if not text:
                     return fail("An example needs an excerpt.")
+                kinds = sorted({h.kind for h in pii_scan({0: text})})  # same scanner as the run gate
+                if kinds:  # name the kind of hit, never the matched text
+                    names = {"email": "an email address", "id_number": "an ID-like number",
+                             "phone": "a phone number"}
+                    return fail(f"This example contains what looks like {' and '.join(names[k] for k in kinds)}; "
+                                "remove it or link the example to a row.")
                 per_cat[cat].append(Example(text=text))
                 continue
             try:

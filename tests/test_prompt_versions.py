@@ -173,9 +173,17 @@ def test_saving_the_task_file_counts_as_regenerating_for_a_codebook_project(tmp_
     assert c.post("/prompts/save", data={"section_role": "Other role."}).status_code == 200
     with pytest.raises(SystemExit, match="stale"):
         cli.main(["run", str(p), *RUN])
-    r = c.post("/prompts/save", data={"section_classification": "Task, matching the new codebook."})
+    r = c.post("/prompts/save", data={"section_classification": "Task, tweaked."})  # saving alone never clears it
     assert r.status_code == 200
+    with pytest.raises(SystemExit, match="stale"):
+        cli.main(["run", str(p), *RUN])
+    r = c.post("/prompts/save", data={"section_classification": "Task, matching the new codebook.",
+                                      "matches_codebook": "1"})
+    assert r.status_code == 200 and "matching the current codebook" in r.text
     assert cli.main(["run", str(p), *RUN]) == 0
+    # the old version's own marker still says it was written for the old codebook
+    with pytest.raises(SystemExit, match="Prompt version 1 is stale"):
+        cli.main(["run", str(p), *RUN, "--prompt-version", "1"])
 
 
 # ------------------------------------------------------------------ web
@@ -297,7 +305,52 @@ def test_prompt_version_on_a_stale_codebook_project_needs_the_override(tmp_path,
     snapshot_prompts(p)
     with pytest.raises(SystemExit, match="stale"):
         cli.main(["run", str(p), *RUN, "--prompt-version", "1"])
+    marker = load_project(p)["prompts_codebook_sha256"]
     assert cli.main(["run", str(p), *RUN, "--prompt-version", "1", "--use-existing-prompts"]) == 0
+    assert load_project(p)["prompts_codebook_sha256"] == marker  # the current prompts/ were not marked fresh
+    with pytest.raises(SystemExit, match="stale"):
+        cli.main(["run", str(p), *RUN])
+
+
+def test_snapshot_is_atomic_and_leaves_no_temp_folder(proj):
+    snapshot_prompts(proj)
+    assert sorted(d.name for d in (proj / "prompts_history").iterdir()) == ["v1"]
+    (proj / "prompts_history" / ".tmp-v2").mkdir()  # a leftover from a crash is ignored and replaced
+    (proj / "prompts_history" / ".tmp-v2" / "junk.txt").write_text("x")
+    assert snapshot_prompts(proj) == 3
+    assert sorted(d.name for d in (proj / "prompts_history").iterdir()) == ["v1", "v2"]
+    assert not (proj / "prompts_history" / "v2" / "junk.txt").exists()
+
+
+def test_rewrite_never_touches_example_text(proj):
+    (proj / "prompts" / "constraints.txt").write_text("Be kind.", encoding="utf-8")
+    (proj / "prompts" / "fewShot.txt").write_text('Example: "You MUST NEVER"', encoding="utf-8")
+    sug = _by_id(review_prompt(assemble_prompt(load_project_sections(proj, load_project(proj)), "few-shot",
+                                               order=CODE_ORDER), model=MODEL, strategy="few-shot",
+                               sections=load_project_sections(proj, load_project(proj))))
+    assert sug["claude_overemphasis"].before is None  # flagged as advice, nothing to rewrite mechanically
+
+
+def test_web_apply_and_examples_require_csrf(proj, cb_proj):
+    from llmcoder.web import create_app
+    for project, route, data in ((proj, "/prompts/apply", {"model": MODEL, "accept": ["claude_overemphasis"]}),
+                                 (cb_proj, "/codebook/examples", {})):
+        before = (project / "prompts" / "constraints.txt").read_bytes() if project is proj else None
+        bare = TestClient(create_app(project, port=8765), base_url="http://127.0.0.1:8765")
+        assert bare.post(route, data=data).status_code == 403
+        if project is proj:
+            assert (project / "prompts" / "constraints.txt").read_bytes() == before
+            assert not (project / "prompts_history").exists()
+
+
+def test_web_apply_reports_os_errors_without_a_traceback(proj, monkeypatch):
+    import llmcoder.web.app as webapp
+
+    def boom(*a, **k):
+        raise PermissionError("locked by sync key=sk-abcdef123456")
+    monkeypatch.setattr(webapp, "apply_suggestions", boom)
+    r = web_client(proj).post("/prompts/apply", data={"model": MODEL, "accept": ["claude_overemphasis"]})
+    assert r.status_code == 400 and "locked by sync" in r.text and "sk-abcdef" not in r.text
 
 
 def test_web_examples_editor_keeps_text_only_examples(cb_proj):
@@ -310,3 +363,17 @@ def test_web_examples_editor_keeps_text_only_examples(cb_proj):
     r = c.post("/codebook/examples", data={"ex_category": ["a"], "ex_row_id": [""], "ex_text": ["free text, no row"]})
     assert r.status_code == 200
     assert load_codebook(cb_proj).categories[0].examples == [Example(text="free text, no row")]
+
+
+def test_web_examples_text_only_pii_refused(cb_proj):
+    c = web_client(cb_proj)
+    r = c.post("/codebook/examples", data={"ex_category": ["a"], "ex_row_id": [""],
+                                           "ex_text": ["write to jane.doe@example.org now"]})
+    assert r.status_code == 400 and "an email address" in r.text and "jane.doe" not in r.text
+    r = c.post("/codebook/examples", data={"ex_category": ["a"], "ex_row_id": [""],
+                                           "ex_text": ["call 300 123 4567"]})
+    assert r.status_code == 400 and "a phone number" in r.text and "4567" not in r.text
+    assert load_codebook(cb_proj).version == 1 and not load_codebook(cb_proj).categories[0].examples
+    r = c.post("/codebook/examples", data={"ex_category": ["a"], "ex_row_id": [""], "ex_text": ["let us split evenly"]})
+    assert r.status_code == 200
+    assert load_codebook(cb_proj).categories[0].examples == [Example(text="let us split evenly")]

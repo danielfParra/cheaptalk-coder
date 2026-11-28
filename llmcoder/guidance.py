@@ -160,7 +160,7 @@ def _lowercase_emphasis(sections) -> tuple[str, str, str] | None:
     holds the hits, lowercased. None without sections or hits."""
     if sections is None:
         return None
-    for name in _SECTION_FIELDS:
+    for name in _SECTION_FIELDS[:5]:  # instruction sections only: never rewrite example or CoT text
         lines = getattr(sections, name).split("\n")
         hit = [i for i, line in enumerate(lines) if _OVEREMPHASIS_RE.search(line)]
         if hit:

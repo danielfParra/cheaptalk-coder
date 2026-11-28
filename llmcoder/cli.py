@@ -32,7 +32,8 @@ from llmcoder.project import (apply_pii_actions, check_prompts_fresh, codebook_s
                               load_project_sections, load_sendable_dataset, record_prompts_codebook, save_project,
                               scan_project)
 from llmcoder.prompt import STRATEGY_FOLDERS
-from llmcoder.prompt_versions import apply_suggestions, current_version, prompt_dir_for_version
+from llmcoder.prompt_versions import (apply_suggestions, current_version, prompt_dir_for_version,
+                                      version_codebook_sha)
 from llmcoder.providers import FatalError, make_provider, sdk_client
 from llmcoder.redact import redact
 from llmcoder.run import (RunLockedError, check_run_id, RunSpec, acquire_lock, effective_temperatures, load_spec,
@@ -226,9 +227,16 @@ def cmd_run(args) -> int:
     chosen_ids, base_row_ids = _select_subset(args, project_dir, cfg, dataset)
     if args.prompt_version is not None:  # an explicit saved version: run it as it was
         vdir = prompt_dir_for_version(project_dir, args.prompt_version)
-        if any(p.name.lower() == "classificationtask.txt" for p in vdir.iterdir() if p.is_file()):
-            # used verbatim next to the codebook frozen into the run: same stale rule as the current prompts
-            check_prompts_fresh(project_dir, cfg, use_existing=args.use_existing_prompts)
+        cur_cb = codebook_sha256(project_dir)
+        if cur_cb and not args.use_existing_prompts and \
+                any(p.name.lower() == "classificationtask.txt" for p in vdir.iterdir() if p.is_file()) \
+                and version_codebook_sha(project_dir, cfg, args.prompt_version) != cur_cb:
+            # used verbatim next to the codebook frozen into the run; judged by the version's own marker,
+            # and this path never touches the marker of the current prompts/
+            raise SystemExit(
+                f"Prompt version {args.prompt_version} is stale: its classificationTask.txt was not confirmed to "
+                "match the current codebook.yaml, which this run would freeze. To run it as it is, pass "
+                "--use-existing-prompts (a codebook edit always starts a new run id).")
         sections = load_project_sections(project_dir, cfg, prompts_path=vdir)
         prompt_version = args.prompt_version
     else:

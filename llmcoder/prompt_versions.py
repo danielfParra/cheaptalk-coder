@@ -48,7 +48,15 @@ def snapshot_prompts(project_dir: Path) -> int:
                          "prompt from codebook.yaml.")
     n = max(history_versions(project_dir), default=0) + 1
     dest = project_dir / HISTORY_DIR / f"v{n}"
-    shutil.copytree(src, dest)
+    tmp = dest.with_name(f".tmp-v{n}")  # never a partial vN/: copy aside, then rename
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    shutil.copytree(src, tmp)
+    os.replace(tmp, dest)
+    # the codebook these prompt files were last confirmed to match; kept in project.yaml so that
+    # prompts_history/vN/ stays byte-equal to the original files
+    cfg["prompt_version_codebooks"] = {**(cfg.get("prompt_version_codebooks") or {}),
+                                       str(n): cfg.get("prompts_codebook_sha256")}
     cfg["prompt_version"] = n + 1
     save_project(project_dir, cfg)
     return n + 1
@@ -91,18 +99,19 @@ def _read_text(path: Path) -> tuple[str, str]:
     return raw.replace("\r\n", "\n"), "\r\n" if "\r\n" in raw else "\n"
 
 
-def _refresh_stale_marker(project_dir: Path, changed_files: list[str]) -> None:
-    """Saving classificationTask.txt through the editor is the human edit that the stale-prompt check asks
-    for, so it counts as regenerating the prompt files for the current codebook. Any other edit leaves a
-    stale prompt stale."""
-    if any(name.lower() == "classificationtask.txt" for name in changed_files) and \
-            (Path(project_dir) / "codebook.yaml").is_file():
-        record_prompts_codebook(project_dir)
+def version_codebook_sha(project_dir: Path, cfg: dict, version: int) -> str | None:
+    """The codebook sha prompt version `version` was last confirmed to match (None: unknown or no codebook).
+    The current version has no snapshot yet, so it uses the live marker."""
+    if int(version) == current_version(project_dir, cfg):
+        return cfg.get("prompts_codebook_sha256")
+    return (cfg.get("prompt_version_codebooks") or {}).get(str(int(version)))
 
 
-def write_sections(project_dir: Path, texts: dict[str, str]) -> int:
+def write_sections(project_dir: Path, texts: dict[str, str], *, matches_codebook: bool = False) -> int:
     """Save edited section texts (keys are PromptSections fields). Only changed files are written; if any
-    changed, the current prompts/ is snapshotted first. Returns the current version."""
+    changed, the current prompts/ is snapshotted first. Saving never clears the stale-prompt check by
+    itself: only `matches_codebook=True` (the user's explicit statement) records the current codebook.
+    Returns the current version."""
     project_dir = Path(project_dir)
     unknown = sorted(set(texts) - set(SECTION_FILES))
     if unknown:
@@ -121,11 +130,14 @@ def write_sections(project_dir: Path, texts: dict[str, str]) -> int:
         if new != old and not (existing is None and not new.strip()):
             changes.append((filename, existing, new, nl))
     if not changes:
+        if matches_codebook and (project_dir / "codebook.yaml").is_file():
+            record_prompts_codebook(project_dir)
         return current_version(project_dir, cfg)
     version = snapshot_prompts(project_dir)
     for filename, existing, new, nl in changes:
         _write_atomic(existing or pdir / filename, new, nl)
-    _refresh_stale_marker(project_dir, [c[0] for c in changes])
+    if matches_codebook and (project_dir / "codebook.yaml").is_file():
+        record_prompts_codebook(project_dir)
     return version
 
 

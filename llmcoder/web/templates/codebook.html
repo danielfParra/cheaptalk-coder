@@ -134,6 +134,7 @@
         <textarea id="sec-{{ sec.field }}" name="section_{{ sec.field }}" class="mono" rows="5">{{ sec.text }}</textarea>
       </div>
       {% endfor %}
+      <label><input type="checkbox" name="matches_codebook" value="1"> These prompts match the current codebook (clears the stale-prompt warning)</label>
       <div class="btn-row"><button class="btn btn--primary" type="submit">Save prompt files</button></div>
     </form>
     {% else %}
