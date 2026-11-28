@@ -761,7 +761,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("instructions", help="manage experiment instruction files for category creation")
     inst_sub = s.add_subparsers(dest="instructions_command", required=True)
-    ia = inst_sub.add_parser("add", help="copy a .txt or .md instruction file into project/instructions/")
+    ia = inst_sub.add_parser("add", help="copy a .txt, .md or .pdf instruction file into project/instructions/ (.pdf needs: pip install 'llmcoder[pdf]')")
     ia.add_argument("project_dir")
     ia.add_argument("file")
     ia.set_defaults(func=cmd_instructions_add)

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import random
 import re
@@ -133,14 +134,40 @@ def add_instruction(project_dir: Path, source_file: Path) -> Path:
         raise ValueError(f"Only .txt, .md and .pdf instruction files are supported (got {src.suffix or src.name}).")
     text = _pdf_text(src) if suffix == ".pdf" else None  # before any file is written
     dest_dir = Path(project_dir) / "instructions"
-    dest_dir.mkdir(parents=True, exist_ok=True)
     target = dest_dir / src.name
-    if text is not None:
-        (dest_dir / f"{src.stem}.txt").write_text(text, encoding="utf-8")
-    if src.resolve() == target.resolve():
+    in_place = target.exists() and src.resolve() == target.resolve()
+    if text is not None and not in_place:
+        txt_target = dest_dir / f"{src.stem}.txt"
+        for existing in (target, txt_target):
+            if existing.exists():
+                raise ValueError(f"{existing.name} already exists in instructions/. Nothing was written; "
+                                 f"rename or remove it, or rename the PDF, and add it again.")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    if text is None:
+        if not in_place:
+            shutil.copy2(src, target)
         return target
-    shutil.copy2(src, target)
+    txt_target = dest_dir / f"{src.stem}.txt"
+    if in_place:
+        if not txt_target.exists():
+            _write_atomic_text(txt_target, text)
+        return target
+    tmp_pdf = dest_dir / f".{src.name}.tmp"
+    try:
+        shutil.copy2(src, tmp_pdf)
+        _write_atomic_text(txt_target, text)  # the text is written first: a failed copy leaves only the .tmp
+        os.replace(tmp_pdf, target)
+    except BaseException:
+        tmp_pdf.unlink(missing_ok=True)
+        txt_target.unlink(missing_ok=True)
+        raise
     return target
+
+
+def _write_atomic_text(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def load_instructions(project_dir: Path) -> str:

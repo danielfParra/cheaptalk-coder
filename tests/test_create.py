@@ -474,3 +474,23 @@ def test_pdf_missing_dependency_message(tmp_path, monkeypatch):
     pdf.write_bytes(b"%PDF-1.4")
     with pytest.raises(ImportError, match=r"PDF instructions need: pip install 'llmcoder\[pdf\]'"):
         add_instruction(tmp_path / "proj", pdf)
+
+
+def test_pdf_does_not_overwrite_existing_txt(tmp_path):
+    pytest.importorskip("pypdf")
+    proj = tmp_path / "proj"
+    inst = proj / "instructions"
+    inst.mkdir(parents=True)
+    (inst / "Protocol.txt").write_text("My own notes.", encoding="utf-8")
+    pdf = _make_pdf(tmp_path / "Protocol.pdf", "From the pdf")
+    with pytest.raises(ValueError, match=r"Protocol\.txt already exists"):
+        add_instruction(proj, pdf)
+    assert (inst / "Protocol.txt").read_text(encoding="utf-8") == "My own notes."
+    assert not (inst / "Protocol.pdf").exists()
+    # an existing PDF of the same name is refused too, and nothing else is written
+    (inst / "Protocol.txt").unlink()
+    (inst / "Protocol.pdf").write_bytes(b"old")
+    with pytest.raises(ValueError, match=r"Protocol\.pdf already exists"):
+        add_instruction(proj, pdf)
+    assert (inst / "Protocol.pdf").read_bytes() == b"old" and not (inst / "Protocol.txt").exists()
+    assert not [p for p in inst.iterdir() if p.name.endswith(".tmp")]
