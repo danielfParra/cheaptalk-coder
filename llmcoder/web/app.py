@@ -83,6 +83,7 @@ _REPLICATION_CHOICES = [
     ("reviews", "Review decisions", "review.jsonl with researcher accept/override decisions."),
     ("decisions", "Project decisions.md", "Human-readable setup decision log if present."),
     ("messages", "Participant messages", "data/sendable.csv and original_message columns in result CSVs."),
+    ("raw_responses", "Raw responses", "raw_responses.jsonl per run: each row's raw model output, status and token counts."),
 ]
 
 

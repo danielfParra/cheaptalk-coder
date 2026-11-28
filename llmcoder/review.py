@@ -29,6 +29,7 @@ REPLICATION_ITEMS = (
     "reviews",
     "decisions",
     "messages",
+    "raw_responses",
 )
 
 
@@ -444,6 +445,12 @@ def export_replication_package(
                     buf = io.StringIO()
                     df.to_csv(buf, index=False)
                     zf.writestr("agreement/agreement.csv", buf.getvalue().encode("utf-8"))
+
+        if "raw_responses" in selected_set:
+            for rid in run_ids:
+                raw = project_dir / "runs" / rid / "raw_responses.jsonl"
+                if raw.is_file():
+                    zf.write(raw, f"runs/{rid}/raw_responses.jsonl")
 
         if "reviews" in selected_set:
             rev = project_dir / REVIEW_FILE

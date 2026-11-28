@@ -29,6 +29,7 @@ from llmcoder.parse import ParseError, parse_answer
 from llmcoder.prices import PRICES, price_for, stale_warning, today, usage_cost
 from llmcoder.prompt import CODE_ORDER, MANUSCRIPT_ORDER, PromptSections, assemble_prompt, user_message
 from llmcoder.providers import FatalError, Provider, with_retry
+from llmcoder.rawlog import append_raw, freeze_codebook, row_status, run_codebook
 from llmcoder.results import ResultFile, make_row, replace_with_retry, result_filename
 
 FLUSH_EVERY = 10
@@ -216,6 +217,7 @@ def run_online(spec: RunSpec, provider: Provider, *, directory: Path | None = No
     keep = spec.dataset.keep_cols
     summary = RunSummary()
     prior_usage = _load_usage(directory)
+    codebook = run_codebook(directory)
     run_date = on if on is not None else today()
     warnings: list[str] = []
     if stale := stale_warning(run_date):
@@ -286,6 +288,9 @@ def run_online(spec: RunSpec, provider: Provider, *, directory: Path | None = No
                             comp = fut.result()
                         except FatalError as e:
                             log_error(row.row_id, str(e)[:300])
+                            append_raw(directory, row_id=row.row_id, temperature=temperature, batch=False,
+                                       status="api_error", raw="", input_tokens=0, output_tokens=0,
+                                       violations=[])
                             continue
                         summary.input_tokens += comp.input_tokens
                         summary.cached_tokens += comp.cached_tokens
@@ -300,7 +305,14 @@ def run_online(spec: RunSpec, provider: Provider, *, directory: Path | None = No
                             labels = parse_answer(comp.text, spec.label_keys, spec.label_aliases)
                         except ParseError as e:
                             log_error(row.row_id, e.snippet)
+                            append_raw(directory, row_id=row.row_id, temperature=temperature, batch=False,
+                                       status="parse_error", raw=comp.text, input_tokens=comp.input_tokens,
+                                       output_tokens=comp.output_tokens, violations=[])
                             continue
+                        status, violations = row_status(labels, codebook, None)
+                        append_raw(directory, row_id=row.row_id, temperature=temperature, batch=False,
+                                   status=status, raw=comp.text, input_tokens=comp.input_tokens,
+                                   output_tokens=comp.output_tokens, violations=violations)
                         pending_rows.append(make_row(labels, row, keep))
                         summary.done += 1
                         done_here += 1
@@ -419,6 +431,7 @@ def save_spec(spec: RunSpec, path: Path) -> None:
         "codebook_sha256": spec.codebook_sha256,
     }
     path.parent.mkdir(parents=True, exist_ok=True)
+    freeze_codebook(spec.project_dir, path.parent)  # the run is pinned to this codebook (§5.2)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 

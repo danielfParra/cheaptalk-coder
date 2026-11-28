@@ -23,6 +23,7 @@ from llmcoder.prices import (BATCH_DISCOUNT, LONG_PROMPT, PRICES, cost_notes, pr
 from llmcoder.prompt import user_message
 from llmcoder.providers import (Completion, FatalError, check_gemini_finish, claude_completion,
                                 gemini_completion, _need_text)
+from llmcoder.rawlog import append_raw, row_status, run_codebook
 from llmcoder.results import ResultFile, make_row, result_filename
 from llmcoder.run import (RunSpec, RunSummary, _load_usage, _save_usage, _structured_schema, _write_json,
                           append_error, assembled_prompt, effective_temperatures, is_run_locked, run_dir)
@@ -490,6 +491,7 @@ def collect_batch(spec: RunSpec, batch_id: str, client, directory: Path | None =
     already = result.done_ids()
     submit_on = meta.get("submitted_utc") or today()
     prior_usage = _load_usage(directory)
+    codebook = run_codebook(directory)
     summary = RunSummary()
     new_rows: list[dict] = []
     seen: set[int] = set()
@@ -498,6 +500,11 @@ def collect_batch(spec: RunSpec, batch_id: str, client, directory: Path | None =
         if row_id is not None:
             summary.failed[(temperature, row_id)] = message
         append_error(directory, row_id, temperature, message, batch=True)
+
+    def raw_line(row_id, status, raw="", comp=None, violations=()):
+        append_raw(directory, row_id=row_id, temperature=temperature, batch=True, status=status, raw=raw,
+                   input_tokens=comp.input_tokens if comp else 0,
+                   output_tokens=comp.output_tokens if comp else 0, violations=list(violations))
 
     has_output = getattr(raw, "output_file_id", None) or getattr(raw, "error_file_id", None)
     if status != "failed" or has_output or meta["provider"] != "chatgpt":
@@ -511,11 +518,13 @@ def collect_batch(spec: RunSpec, batch_id: str, client, directory: Path | None =
             seen.add(row_id)
             if isinstance(outcome, str):
                 fail(row_id, outcome)
+                raw_line(row_id, "api_error")
                 continue
             try:
                 comp = outcome()
             except FatalError as e:
                 fail(row_id, str(e)[:300])
+                raw_line(row_id, "api_error")
                 continue
             summary.input_tokens += comp.input_tokens
             summary.cached_tokens += comp.cached_tokens
@@ -530,13 +539,17 @@ def collect_batch(spec: RunSpec, batch_id: str, client, directory: Path | None =
                 labels = parse_answer(comp.text, spec.label_keys, spec.label_aliases)
             except ParseError as e:
                 fail(row_id, e.snippet)
+                raw_line(row_id, "parse_error", comp.text, comp)
                 continue
+            row_stat, violations = row_status(labels, codebook, None)
+            raw_line(row_id, row_stat, comp.text, comp, violations)
             new_rows.append(make_row(labels, by_id[row_id], keep))
             summary.done += 1
     # Rows the provider returned nothing for (expired/failed batch, dropped lines).
     for row_id in rowmap.values():
         if row_id not in already and row_id not in seen and row_id in by_id:
             fail(row_id, f"No result returned by the provider batch (status {status}).")
+            raw_line(row_id, "api_error")
 
     if new_rows:
         result.append(new_rows)

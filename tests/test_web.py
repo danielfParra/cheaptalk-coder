@@ -216,7 +216,7 @@ def test_screen_agreement_review_and_export(web_project):
     # Export screen: replication checkboxes MUST start unchecked (§5.11.6)
     exp_page = client.get("/export").text
     rep_inputs = re.findall(r'<input[^>]*name="items"[^>]*>', exp_page)
-    assert len(rep_inputs) == 8
+    assert len(rep_inputs) == 9
     assert all("checked" not in inp for inp in rep_inputs)
 
     # Coded CSV download reflects review override
