@@ -280,7 +280,7 @@ def submit_batch(spec: RunSpec, temperature, client, directory: Path | None = No
         if len(json.dumps(inline).encode("utf-8")) < GEMINI_INLINE_MAX_BYTES:
             mode = "inline"
             batch_id = client.batches.create(model=spec.generation.model, src=inline,
-                                             config={"display_name": f"llmcoder-{token}"}).name
+                                             config={"display_name": f"cheaptalk-coder-{token}"}).name
         else:
             path = directory / f"batch_input_temp{token}.jsonl"
             path.write_text("".join(
@@ -289,7 +289,7 @@ def submit_batch(spec: RunSpec, temperature, client, directory: Path | None = No
             uploaded = client.files.upload(file=str(path),
                                            config={"display_name": path.name, "mime_type": "jsonl"})
             batch_id = client.batches.create(model=spec.generation.model, src=uploaded.name,
-                                             config={"display_name": f"llmcoder-{token}"}).name
+                                             config={"display_name": f"cheaptalk-coder-{token}"}).name
     else:
         raise ValueError(f"Unknown provider: {provider}")
 

@@ -1,4 +1,4 @@
-"""Localhost FastAPI + Jinja2 + htmx workbench for llmcoder (`llmcoder serve`)."""
+"""Localhost FastAPI + Jinja2 + htmx workbench for llmcoder (`cheaptalk-coder serve`)."""
 from __future__ import annotations
 
 import hashlib
@@ -233,7 +233,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         if not hmac.compare_digest(supplied.encode(), request.app.state.csrf_token.encode()):
             raise HTTPException(status_code=403, detail="Missing or invalid CSRF token. Reload the page.")
 
-    app = FastAPI(title="llmcoder local workbench", dependencies=[Depends(csrf_guard)])
+    app = FastAPI(title="cheaptalk-coder local workbench", dependencies=[Depends(csrf_guard)])
     app.state.csrf_token = secrets.token_urlsafe(32)
 
     @app.middleware("http")
@@ -801,7 +801,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         try:
             cfg = load_project(project_dir)
             specs, batch, expected_out, sub_args = _build_run_specs_from_form(form)
-            # the same guards as `llmcoder run`: PII gate, cap, estimate vs cap, maximum + confirm,
+            # the same guards as `cheaptalk-coder run`: PII gate, cap, estimate vs cap, maximum + confirm,
             # duplicate-submit and run lock. Nothing is written or sent before they pass.
             guard_run(project_dir, cfg, specs, batch=batch, cap=specs[0].cost_cap_usd,
                       yes=bool(form.get("confirm")), web=True, expected_output_tokens=expected_out)
@@ -1034,7 +1034,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
                 proj_name,
                 STRATEGY_FOLDERS[sp["strategy"]],
                 paper=paper,
-                overwrite=bool(form.get("overwrite")),  # same semantics as `llmcoder export --overwrite`
+                overwrite=bool(form.get("overwrite")),  # same semantics as `cheaptalk-coder export --overwrite`
             )
             return _TEMPLATES.TemplateResponse(
                 request,

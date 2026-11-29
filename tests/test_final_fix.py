@@ -32,7 +32,7 @@ def keyed(monkeypatch):
 
 def _readme_cmd(proj) -> str:
     text = (Path(proj) / "README.md").read_text(encoding="utf-8")
-    return re.search(r"```\n(llmcoder run .*)\n```", text).group(1)
+    return re.search(r"```\n(cheaptalk-coder run .*)\n```", text).group(1)
 
 
 def _readme_tokens(proj) -> list[str]:

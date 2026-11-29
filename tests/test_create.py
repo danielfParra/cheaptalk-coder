@@ -349,7 +349,7 @@ def test_cli_instructions_add_create_plan_and_create_run(tmp_path, monkeypatch, 
     assert "Subjects play two rounds." in (chunks_dir / "prompt.txt").read_text(encoding="utf-8")
 
     # create run requires PII scan & ack
-    with pytest.raises(SystemExit, match="llmcoder pii"):
+    with pytest.raises(SystemExit, match="cheaptalk-coder pii"):
         cli.main(["create", "run", str(proj), "--model", "claude-haiku-5-5"])
 
     assert cli.main(["pii", str(proj)]) == 0
@@ -472,7 +472,7 @@ def test_pdf_missing_dependency_message(tmp_path, monkeypatch):
     monkeypatch.setattr(builtins, "__import__", fake_import)
     pdf = tmp_path / "x.pdf"
     pdf.write_bytes(b"%PDF-1.4")
-    with pytest.raises(ImportError, match=r"PDF instructions need: pip install 'llmcoder\[pdf\]'"):
+    with pytest.raises(ImportError, match=r"PDF instructions need: pip install 'cheaptalk-coder\[pdf\]'"):
         add_instruction(tmp_path / "proj", pdf)
 
 

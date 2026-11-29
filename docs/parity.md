@@ -15,7 +15,7 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
   `row_id`), and the paper folder layout `Results/{gpt,claude,gemini}/{project}/{strategy}/`.
 - Gemini request: `contents = prompt + "\n\n" + user_message`, no system instruction (Code/ lines 511-515).
 - Answer parsing: first `{` to last `}`, `literal_eval`, key normalization, missing keys filled with 0.
-- `llm_irr.load_temp_files` (copied into the test references) reads the files that `llmcoder export` writes in
+- `llm_irr.load_temp_files` (copied into the test references) reads the files that `cheaptalk-coder export` writes in
   an end-to-end run, with one entry per temperature. `metrics_analysis.paper_evaluation` is fed the file that
   `export --paper` writes after a fake paper-1 run (`test_end_to_end_paper1_matches_code`), with every
   output path inside a temp folder.
@@ -41,7 +41,7 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
    (65536 max) because their thinking cannot be turned off and counts against output.
 4. **Parse failures are retried, not saved as `error` rows during the run.** Code/ writes an `error` row and
    moves on. The engine logs the failure in `errors.jsonl`, leaves the row out of the result file, and a
-   resumed run codes it again. `llmcoder export` appends an `error` row only for rows that still fail, so
+   resumed run codes it again. `cheaptalk-coder export` appends an `error` row only for rows that still fail, so
    exported files (with `--paper`) match Code/'s shape.
 5. **Rows are coded concurrently** (thread pool) with 429/5xx backoff; results are still written atomically
    and sorted by `row_id`.
@@ -68,7 +68,7 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
   when it has one (Code/ line 703 always sends it) and says so.
 - A NaN `game` gives no preamble (Code/ would send "Game nan"); the paper data has none.
 - Claude batch requests use a 1 h cache TTL (a batch can outlast the 5 min default).
-- Re-runs for the paper use `llmcoder export --paper`: the keep columns are left out, so each file has exactly
+- Re-runs for the paper use `cheaptalk-coder export --paper`: the keep columns are left out, so each file has exactly
   the label keys, `original_message` and `row_id` (plus `error` on rows that still fail), as Code/ writes them.
   Without `--paper` the keep columns stay (the merge step needs them).
 - Repeated runs (`--runs N`) are exported with a run token inside the temperature token:
@@ -98,10 +98,10 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
   - **OpenAI:** cached tokens use `OPENAI_CACHED` (OpenAI pricing page, checked 2026-11-29). The page's Batch table halves the cached price too, so batch + cache stacking is verified and 0.5x applies to cached input.
   - **Gemini:** implicit-cache reads (`cached_content_token_count`) are priced at the published fraction of the input price (checked 2026-11-29): 0.05x for Gemini 4 models, 0.10x for earlier ones. Batch halves them too. Explicit-cache storage fees are not modelled.
   - **Date-effective switches:** `gemini-4-carbon` and `gemini-4-argon` switch from `$2.00 / $10.00` to `$4.00 / $20.00` on `2026-12-01`; `gemini-3.8-flash` and `gemini-3.6-flash` switch from `$0.75 / $3.75` to `$1.50 / $7.50` on `2027-01-01`. Estimates and online runs use today's date; `collect` uses the batch `submitted_utc` date stored in batch metadata. `stale_warning` warns when `PRICES_DATE` is older than 30 days. `gpt-5.2` is priced at `$1.75 / $14.00` (cached `$0.175`) since 2026-11-29. `gpt-5.6-sol` is unpriced: its `$4 / $20` promotion ends 2026-11-30 and no later price is published.
-- `llmcoder collect` goes on past a batch that fails (`BatchCollectError`, not ready), prints one `FAILED` /
+- `cheaptalk-coder collect` goes on past a batch that fails (`BatchCollectError`, not ready), prints one `FAILED` /
   `NOT READY` line per problem (run id, batch id, reason) on stderr. It exits 1 if any batch really failed
   (collect error, missing key, network), 2 if the only problem is batches still running, 0 otherwise. A stuck batch is dropped with
-  `llmcoder collect PROJECT --abandon BATCH_ID --yes`: the batch file is kept, marked `abandoned` (shown by
+  `cheaptalk-coder collect PROJECT --abandon BATCH_ID --yes`: the batch file is kept, marked `abandoned` (shown by
   `status`), no provider call is made, `collect` skips it and its rows may be submitted again. If the provider
   still finishes that batch, it will be billed, and its results will not be collected.
 - `str(ParseError)` carries the reason and the answer length, not the model's answer. The snippet stays in
@@ -140,7 +140,7 @@ Checked by `tests/test_parity.py`, using verbatim copies in `tests/parity/` (`co
 
 Run (USER ONLY; spends API credits):
 
-    llmcoder check-models --model claude-sonnet-4-6 gpt-5.4-mini gemini-3-flash-preview claude-haiku-5-5 gpt-6.2-sol gemini-4-neon
+    cheaptalk-coder check-models --model claude-sonnet-4-6 gpt-5.4-mini gemini-3-flash-preview claude-haiku-5-5 gpt-6.2-sol gemini-4-neon
 
 | Model | Accepted | Rejected | Catalog change |
 |---|---|---|---|

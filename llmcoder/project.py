@@ -28,7 +28,7 @@ def init_readme(project_dir: Path) -> Path:
     """Create the project README with a title if it does not exist yet (never overwrites)."""
     path = Path(project_dir) / "README.md"
     if not path.exists():
-        path.write_text(f"# {Path(project_dir).resolve().name}\n\nA llmcoder project. The setup summary "
+        path.write_text(f"# {Path(project_dir).resolve().name}\n\nA cheaptalk-coder project. The setup summary "
                         "below is written before every run.\n", encoding="utf-8")
     return path
 
@@ -83,7 +83,7 @@ def init_project(
 def load_project(project_dir: Path) -> dict:
     path = Path(project_dir) / PROJECT_FILE
     if not path.exists():
-        raise FileNotFoundError(f"{path} not found. Run `llmcoder init` first.")
+        raise FileNotFoundError(f"{path} not found. Run `cheaptalk-coder init` first.")
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
@@ -99,7 +99,7 @@ def load_project_dataset(cfg: dict) -> Dataset:
     if hashlib.sha256(csv_path.read_bytes()).hexdigest() != cfg["csv_sha256"]:
         raise ValueError(
             f"The CSV {csv_path} changed since init (SHA-256 differs). "
-            "Run `llmcoder init` again for the new data."
+            "Run `cheaptalk-coder init` again for the new data."
         )
     return load_dataset(csv_path, cfg["message_col"], cfg["game_col"], cfg["keep_cols"])
 
@@ -114,7 +114,7 @@ def load_sendable_dataset(project_dir: Path, cfg: dict, *, orig: Dataset | None 
     sendable_path = Path(project_dir) / "data" / "sendable.csv"
     if not sendable_path.exists():
         raise ValueError(f"{sendable_path} is missing, but this project masks or excludes rows. "
-                         "Run `llmcoder pii` again (with --mask) to recreate it; nothing was sent.")
+                         "Run `cheaptalk-coder pii` again (with --mask) to recreate it; nothing was sent.")
     return overlay_sendable(orig, sendable_path)
 
 
@@ -201,7 +201,7 @@ def check_prompts_fresh(project_dir: Path, cfg: dict, *, use_existing: bool = Fa
         "(or was added) after those prompt files were prepared, so the codebook edit would not reach the "
         "model. Either edit prompts/classificationTask.txt (and format.txt, constraints.txt) to match "
         "codebook.yaml, or delete prompts/classificationTask.txt so the prompt is built from codebook.yaml "
-        "(llmcoder has no command that regenerates the prompt files). To run with the prompt files as they "
+        "(cheaptalk-coder has no command that regenerates the prompt files). To run with the prompt files as they "
         "are, pass --use-existing-prompts. A codebook edit always starts a new run id.")
 
 

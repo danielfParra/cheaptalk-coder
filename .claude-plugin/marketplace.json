@@ -1,12 +1,12 @@
 {
-  "name": "llmcoder",
-  "description": "llmcoder: code open-ended research messages with LLMs, from your own agent",
+  "name": "cheaptalk-coder",
+  "description": "cheaptalk-coder: code open-ended research messages with LLMs, from your own agent",
   "owner": {
-    "name": "llmcoder maintainers"
+    "name": "cheaptalk-coder maintainers"
   },
   "plugins": [
     {
-      "name": "llmcoder",
+      "name": "cheaptalk-coder",
       "source": "./",
       "description": "Agent-native coding tool and local 127.0.0.1 workbench for coding open-ended research messages with Claude, OpenAI, and Gemini."
     }

@@ -1,8 +1,8 @@
 {
-  "name": "llmcoder",
+  "name": "cheaptalk-coder",
   "version": "0.1.0",
   "description": "Agent-native coding tool and local 127.0.0.1 workbench for coding open-ended research messages with Claude, OpenAI, and Gemini.",
   "skills": [
-    "./skills/llmcoder"
+    "./skills/cheaptalk-coder"
   ]
 }

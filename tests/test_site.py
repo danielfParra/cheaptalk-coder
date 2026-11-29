@@ -86,9 +86,9 @@ def test_placeholders_and_install_paths():
     text = INDEX.read_text(encoding="utf-8")
     assert "{{REPO_URL}}" in text and "{{VIDEO_URL}}" in text
     assert "/plugin marketplace add {{REPO_URL}}" in text
-    assert "/plugin install llmcoder@llmcoder" in text
+    assert "/plugin install cheaptalk-coder@cheaptalk-coder" in text
     assert 'pip install "git+{{REPO_URL}}"' in text
-    assert "pip install -e ./llmcoder" not in text  # there is no local checkout on a fresh machine
+    assert "pip install -e ./cheaptalk-coder" not in text  # there is no local checkout on a fresh machine
     assert "github.com" not in text
 
 
@@ -102,7 +102,7 @@ def test_every_cli_command_on_the_page_parses_with_the_real_parser():
     for block in _code_blocks(INDEX.read_text(encoding="utf-8")):
         for line in block.splitlines():
             line = line.strip()
-            if not line.startswith("llmcoder "):
+            if not line.startswith("cheaptalk-coder "):
                 continue
             argv = shlex.split(line.replace("{{REPO_URL}}", "https://example.invalid/r.git"))[1:]
             try:
@@ -118,7 +118,7 @@ def test_beginner_prompt_is_complete_and_keeps_data_local():
                                    _code_blocks(INDEX.read_text(encoding="utf-8")))}
     prompt = blocks["cmd-beginner"]
     assert "{{REPO_URL}}" in prompt and "virtual environment" in prompt
-    assert 'pytest -m "not live"' in prompt and "llmcoder skill" in prompt
+    assert 'pytest -m "not live"' in prompt and "cheaptalk-coder skill" in prompt
     assert "pilot" in prompt and "cost estimate" in prompt
     assert "stays on my computer, except the messages I choose to send to the AI provider I pick" in prompt
     assert "Do not upload my data anywhere else" in prompt

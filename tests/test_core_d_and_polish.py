@@ -222,8 +222,8 @@ def test_guidance_freshness_effort_prompt_review_and_decisions(tmp_path, monkeyp
 
 
 def test_skill_and_plugin_bundle_present_and_valid():
-    skill_md = REPO_ROOT / "skills" / "llmcoder" / "SKILL.md"
-    guide_md = REPO_ROOT / "skills" / "llmcoder" / "references" / "model-guide.md"
+    skill_md = REPO_ROOT / "skills" / "cheaptalk-coder" / "SKILL.md"
+    guide_md = REPO_ROOT / "skills" / "cheaptalk-coder" / "references" / "model-guide.md"
     claude_plugin = REPO_ROOT / ".claude-plugin" / "plugin.json"
     marketplace = REPO_ROOT / ".claude-plugin" / "marketplace.json"
 
@@ -231,15 +231,15 @@ def test_skill_and_plugin_bundle_present_and_valid():
         assert p.is_file(), f"Missing {p}"
 
     skill_text = skill_md.read_text(encoding="utf-8")
-    assert "name: llmcoder" in skill_text
+    assert "name: cheaptalk-coder" in skill_text
     assert "## Routing Table" in skill_text
     assert "## Step 0 — Preflight" in skill_text
     assert "Your data goes only to the model providers you choose. We never receive it." in skill_text
     assert f"last_verified: {MODEL_GUIDE_DATE}" in guide_md.read_text(encoding="utf-8")
 
     plugin = json.loads(claude_plugin.read_text(encoding="utf-8"))
-    assert plugin["name"] == "llmcoder" and plugin["version"] and plugin["description"]
-    assert plugin["skills"] == ["./skills/llmcoder"]
+    assert plugin["name"] == "cheaptalk-coder" and plugin["version"] and plugin["description"]
+    assert plugin["skills"] == ["./skills/cheaptalk-coder"]
     assert (REPO_ROOT / plugin["skills"][0] / "SKILL.md").is_file()
 
     # Claude Code marketplace schema (docs: plugin-marketplaces): name, owner.name, plugins[name, source]

@@ -17,9 +17,20 @@ def test_key_env_fallback(monkeypatch):
 
 def test_key_missing_names_both_places(monkeypatch):
     monkeypatch.delenv("LLMCODER_KEY_CHATGPT", raising=False)
+    monkeypatch.delenv("CHEAPTALK_CODER_KEY_CHATGPT", raising=False)
     with pytest.raises(KeyMissingError) as e:
         get_key("chatgpt")
-    assert "LLMCODER_KEY_CHATGPT" in str(e.value) and "keys set chatgpt" in str(e.value)
+    msg = str(e.value)
+    assert "CHEAPTALK_CODER_KEY_CHATGPT" in msg and "cheaptalk-coder keys set chatgpt" in msg
+    assert "LLMCODER" not in msg  # only the new name is advertised
+
+
+def test_env_key_new_name_first_then_old_name(monkeypatch):
+    monkeypatch.setenv("LLMCODER_KEY_CHATGPT", "old-k")
+    monkeypatch.delenv("CHEAPTALK_CODER_KEY_CHATGPT", raising=False)
+    assert get_key("chatgpt") == "old-k"  # the old variable still works
+    monkeypatch.setenv("CHEAPTALK_CODER_KEY_CHATGPT", "new-k")
+    assert get_key("chatgpt") == "new-k"
 
 
 def test_key_never_printed(monkeypatch, capsys, fake_keyring):

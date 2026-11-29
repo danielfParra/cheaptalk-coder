@@ -54,7 +54,7 @@ def synced_folder_name(project_dir: Path) -> str | None:
 def data_panel(project_dir: Path, specs: list[RunSpec], *, batch: bool,
                skill_mode: bool | None = None) -> list[str]:
     if skill_mode is None:
-        skill_mode = os.environ.get("LLMCODER_SKILL") == "1"
+        skill_mode = "1" in (os.environ.get("CHEAPTALK_CODER_SKILL"), os.environ.get("LLMCODER_SKILL"))
     lines = ["Your data goes only to the model providers you choose. We never receive it."]
     seen: dict[tuple[str, bool], tuple[list[str], int]] = {}
     for s in specs:
@@ -107,7 +107,7 @@ def _reproduce(specs: list[RunSpec], cap: float | None, batch: bool, subset_args
                use_existing_prompts: bool = False) -> str:
     s = specs[0]
     g = s.generation
-    parts = ["llmcoder", "run", ".", "--model", g.model, "--strategy", s.strategy]
+    parts = ["cheaptalk-coder", "run", ".", "--model", g.model, "--strategy", s.strategy]
     if g.effort:
         parts += ["--effort", g.effort]
     if g.thinking:

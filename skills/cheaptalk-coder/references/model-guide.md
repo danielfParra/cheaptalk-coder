@@ -100,7 +100,7 @@ Sources:
 Shutdowns:
 - **2026-12-11:** `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro` and their dated snapshots. Replacements: `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`.
 - **2027-04-01:** `gpt-5.1`, `gpt-5.4-nano`.
-- `gpt-5.2`: $1.75 / $14 / $0.175 cached (OpenAI pricing page, 2026-11-29). Its context size is not on that page; llmcoder assumes 200K.
+- `gpt-5.2`: $1.75 / $14 / $0.175 cached (OpenAI pricing page, 2026-11-29). Its context size is not on that page; cheaptalk-coder assumes 200K.
 - OpenAI prompts above 272K input tokens cost about 2× input and 1.5× output (relevant to category creation, not per-row coding).
 
 ### How to call

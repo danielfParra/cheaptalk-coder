@@ -119,7 +119,7 @@ def _pdf_text(src: Path) -> str:
     try:
         from pypdf import PdfReader
     except ImportError:
-        raise ImportError("PDF instructions need: pip install 'llmcoder[pdf]'") from None
+        raise ImportError("PDF instructions need: pip install 'cheaptalk-coder[pdf]'") from None
     reader = PdfReader(str(src))
     text = "\n".join((page.extract_text() or "") for page in reader.pages).strip()
     if not text:

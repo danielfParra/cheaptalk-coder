@@ -1,4 +1,4 @@
-"""`llmcoder check-models`: a tiny live call per model (spends credits; never run by tests)."""
+"""`cheaptalk-coder check-models`: a tiny live call per model (spends credits; never run by tests)."""
 from llmcoder.catalog import MODELS, GenerationConfig, request_payload
 from llmcoder.providers import make_provider
 

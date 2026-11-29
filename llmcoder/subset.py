@@ -126,13 +126,13 @@ def coded_row_ids_for_exclude(excl_dir: Path) -> set[int]:
             if meta.get("status") in ("pending", "ended"):
                 raise ValueError(
                     f"Cannot exclude run {excl_dir.name}: batch {meta['batch_id']} is still "
-                    f"{meta.get('status')} (uncollected). Run `llmcoder collect` first."
+                    f"{meta.get('status')} (uncollected). Run `cheaptalk-coder collect` first."
                 )
     from llmcoder.run import is_run_locked
 
     if is_run_locked(excl_dir):
         raise ValueError(f"Cannot exclude run {excl_dir.name}: it is still running, so the rows it has coded "
-                         "so far are not final. Wait for it to finish (llmcoder status), then try again.")
+                         "so far are not final. Wait for it to finish (cheaptalk-coder status), then try again.")
     # A row counts as coded only when it is done at EVERY temperature of that run (online or batch file):
     # a row done at T=0 but failed at T=1 must stay in the rest-run.
     spec = json.loads((excl_dir / "spec.json").read_text(encoding="utf-8"))

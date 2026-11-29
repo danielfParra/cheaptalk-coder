@@ -75,7 +75,7 @@ def test_run_requires_pii_ack(env, monkeypatch):
     fake(monkeypatch, 3)
     with pytest.raises(SystemExit) as e:
         cli.main(["run", str(proj), *RUN])
-    assert "llmcoder pii" in str(e.value)
+    assert "cheaptalk-coder pii" in str(e.value)
     assert not result_files(proj)
 
 

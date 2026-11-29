@@ -91,7 +91,7 @@ def test_setup_summary_written_and_replaced(tmp_path):
     text = path.read_text(encoding="utf-8")
     assert path == readme and text.count(BLOCK_START) == 1 and text.count(BLOCK_END) == 1
     assert "model: claude-haiku-5-5" in text and "cap: none" in text and "How to reproduce" in text
-    assert "llmcoder run" in text and "--model claude-haiku-5-5 --strategy few-shot" in text
+    assert "cheaptalk-coder run" in text and "--model claude-haiku-5-5 --strategy few-shot" in text
     assert "codebook sha: none" in text and FIRST in text
     spec.strategy, spec.structured = "zero-shot", True
     write_setup_summary(proj, [spec], batch=True, cap=2.5)
@@ -164,7 +164,7 @@ def test_reproduce_command_round_trips_to_the_same_run_id(tmp_path, monkeypatch)
     args = ["--model", "claude-haiku-5-5", "--strategy", "few-shot", "--batch", "--sample", "2", "--seed", "7"]
     assert cli.main(["run", str(proj), *args]) == 0
     text = (proj / "README.md").read_text(encoding="utf-8")
-    cmd = re.search(r"```\n(llmcoder run .*)\n```", text).group(1)
+    cmd = re.search(r"```\n(cheaptalk-coder run .*)\n```", text).group(1)
     assert "--sample 2 --seed 7" in cmd
     tokens = shlex.split(cmd)[1:]
     assert tokens[:2] == ["run", "."]

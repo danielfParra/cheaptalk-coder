@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "llmcoder"
+name = "cheaptalk-coder"
 version = "0.1.0"
 description = "Code chat messages with LLMs (Claude, OpenAI, Gemini), reproducing the paper pipeline."
 readme = "README.md"
@@ -28,7 +28,8 @@ pdf = ["pypdf==6.21.4"]
 dev = ["pytest==9.2.0", "matplotlib==3.11.2", "python-dotenv==1.2.4"]
 
 [project.scripts]
-llmcoder = "llmcoder.cli:main"
+cheaptalk-coder = "llmcoder.cli:main"
+llmcoder = "llmcoder.cli:main"  # old command name, kept so existing projects' commands still work
 
 [tool.setuptools.packages.find]
 include = ["llmcoder*"]

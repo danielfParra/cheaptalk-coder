@@ -59,13 +59,13 @@ def check_pii(project_dir: Path, cfg: dict, accept: bool, *, web: bool = False) 
         raise GuardError("Complete and acknowledge the personal-data scan on the Data screen before "
                          "starting a run.")
     if not pii["scanned"]:
-        raise GuardError(f"Personal-data scan not done. Run `llmcoder pii {project_dir}` first.")
+        raise GuardError(f"Personal-data scan not done. Run `cheaptalk-coder pii {project_dir}` first.")
     if accept and not pii["accepted"]:
         pii["accepted"] = True
         save_project(project_dir, cfg)
     if pii["hits"] and not pii["accepted"]:
         raise GuardError(f"The scan found {pii['hits']} possible personal-data hit(s). Review them with "
-                         f"`llmcoder pii {project_dir}`, then pass --accept-pii to send anyway.")
+                         f"`cheaptalk-coder pii {project_dir}`, then pass --accept-pii to send anyway.")
 
 
 def estimate_specs(specs: list[RunSpec], *, batch: bool, expected_output_tokens: int | None = None,

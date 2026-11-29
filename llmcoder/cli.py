@@ -104,7 +104,7 @@ def cmd_init(args) -> int:
         write_codebook(Path(args.project_dir), cb)
         if args.prompts:
             record_prompts_codebook(Path(args.project_dir))  # the prompt files were supplied with this codebook
-    print(f"Project created: {path}\nNext: llmcoder pii {args.project_dir}")
+    print(f"Project created: {path}\nNext: cheaptalk-coder pii {args.project_dir}")
     return 0
 
 
@@ -118,9 +118,9 @@ def cmd_pii(args) -> int:
         print(f"{h.row_id} {h.kind} {h.match}")
     if hits:
         print(f"{len(hits)} possible personal-data hit(s). Review them, pass --mask to redact sendable.csv, "
-              "or pass --accept-pii to `llmcoder run`.")
+              "or pass --accept-pii to `cheaptalk-coder run`.")
     else:
-        print("No personal-data hits. You can run `llmcoder run` now.")
+        print("No personal-data hits. You can run `cheaptalk-coder run` now.")
     return 0
 
 
@@ -278,7 +278,7 @@ def cmd_run(args) -> int:
             write_manifest(spec, directory)
             for t in effective_temperatures(spec):
                 print(f"{rid} {spec.run_label}: batch {submit_batch(spec, t, client)} submitted "
-                      f"(temperature {t if t is not None else 'default'}). Later: llmcoder collect")
+                      f"(temperature {t if t is not None else 'default'}). Later: cheaptalk-coder collect")
         elif live is not None:
             with acquire_lock(directory):
                 write_manifest(spec, directory)
@@ -292,7 +292,7 @@ def cmd_run(args) -> int:
                       "uncoded. Run again with a higher --cap to resume.")
         else:
             pid = start_background(spec_path, env={**os.environ, f"LLMCODER_KEY_{provider.upper()}": key})
-            print(f"{rid} {spec.run_label}: started in background, PID {pid}. Check: llmcoder status "
+            print(f"{rid} {spec.run_label}: started in background, PID {pid}. Check: cheaptalk-coder status "
                   f"{args.project_dir}")
     return 0
 
@@ -630,7 +630,7 @@ def cmd_review_prompt(args) -> int:
         if s.before is not None and s.after is not None:
             print(f"  before ({s.section}):\n{textwrap.indent(s.before, '    | ')}\n"
                   f"  after:\n{textwrap.indent(s.after, '    | ')}\n"
-                  f"  apply with: llmcoder prompt review {args.project_dir} --model {args.model} "
+                  f"  apply with: cheaptalk-coder prompt review {args.project_dir} --model {args.model} "
                   f"--apply {s.rule_id}")
     return 0
 
@@ -658,7 +658,7 @@ def cmd_decide(args) -> int:
 
 # ---------------------------------------------------------------- parser
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="llmcoder")
+    p = argparse.ArgumentParser(prog="cheaptalk-coder")
     sub = p.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("init", help="create a project from a CSV and a prompt folder")
@@ -783,7 +783,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("instructions", help="manage experiment instruction files for category creation")
     inst_sub = s.add_subparsers(dest="instructions_command", required=True)
-    ia = inst_sub.add_parser("add", help="copy a .txt, .md or .pdf instruction file into project/instructions/ (.pdf needs: pip install 'llmcoder[pdf]')")
+    ia = inst_sub.add_parser("add", help="copy a .txt, .md or .pdf instruction file into project/instructions/ (.pdf needs: pip install 'cheaptalk-coder[pdf]')")
     ia.add_argument("project_dir")
     ia.add_argument("file")
     ia.set_defaults(func=cmd_instructions_add)
