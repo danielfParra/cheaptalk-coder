@@ -45,16 +45,21 @@ def test_openai_and_gemini_cached_pricing_and_notes():
     assert o_on == pytest.approx((400 * 2.0 + 600 * 0.10 + 50 * 10.0) / 1e6)
     o_ba = prices.usage_cost("gpt-6.2-sol", 1000, 600, 0, 50, batch=True)
     assert o_ba == pytest.approx(0.5 * o_on)
-    assert prices.cost_notes("gpt-6.2-sol", batch=False) == []
-    assert "batch + cache stacking unverified for OpenAI" in prices.cost_notes("gpt-6.2-sol", batch=True)
+    assert prices.cost_notes("gpt-6.2-sol", batch=True) == []  # batch + cache stacking verified 2026-11-29
+    # gpt-5.2 (priced 2026-11-29): $1.75 in, $14.00 out, $0.175 cached
+    assert prices.usage_cost("gpt-5.2", 1000, 600, 0, 50) == pytest.approx((400 * 1.75 + 600 * 0.175 + 50 * 14.0) / 1e6)
 
-    # Gemini 4 neon: $3.00 in, $15.00 out, cached billed at full input rate
+    # Gemini 4 neon: $3.00 in, $15.00 out, $0.15 cached (0.05x)
     g_on = prices.usage_cost("gemini-4-neon", 1000, 700, 0, 50, batch=False)
-    assert g_on == pytest.approx((1000 * 3.0 + 50 * 15.0) / 1e6)
+    assert g_on == pytest.approx((300 * 3.0 + 700 * 0.15 + 50 * 15.0) / 1e6)
     g_ba = prices.usage_cost("gemini-4-neon", 1000, 700, 0, 50, batch=True)
     assert g_ba == pytest.approx(0.5 * g_on)
-    assert "cached tokens at full price (no published cached rate)" in prices.cost_notes("gemini-4-neon", batch=False)
-    assert "cached tokens at full price (no published cached rate)" in prices.cost_notes("gemini-4-neon", batch=True)
+    assert prices.cost_notes("gemini-4-neon", batch=True) == []
+    # Carbon's cached price follows its dated input price: $0.10 until 2026-11-30, $0.20 from 2026-12-01
+    assert prices.usage_cost("gemini-4-carbon", 1000, 1000, 0, 0, on="2026-11-30") == pytest.approx(1000 * 0.10 / 1e6)
+    assert prices.usage_cost("gemini-4-carbon", 1000, 1000, 0, 0, on="2026-12-01") == pytest.approx(1000 * 0.20 / 1e6)
+    # Earlier Gemini models: 0.10x (gemini-3.5-flash-lite $0.03 on $0.30)
+    assert prices.usage_cost("gemini-3.5-flash-lite", 1000, 1000, 0, 0) == pytest.approx(1000 * 0.03 / 1e6)
 
 
 def test_date_effective_prices_and_stale_warning():
@@ -65,11 +70,12 @@ def test_date_effective_prices_and_stale_warning():
         assert prices.price_for(m, on="2026-12-31") == (0.75, 3.75)
         assert prices.price_for(m, on="2027-01-01") == (1.50, 7.50)
 
-    assert prices.price_for("gpt-5.2", on="2026-12-01") is None
-    assert prices.usage_cost("gpt-5.2", 100, 0, 0, 10) is None
+    # gpt-5.6-sol: its $4 / $20 promotion ends 2026-11-30 with no published later price, so it is unpriced
+    assert prices.price_for("gpt-5.6-sol", on="2026-12-01") is None
+    assert prices.usage_cost("gpt-5.6-sol", 100, 0, 0, 10) is None
 
-    assert prices.stale_warning("2026-12-26") is None
-    w = prices.stale_warning("2026-12-27")
+    assert prices.stale_warning("2026-12-29") is None
+    w = prices.stale_warning("2026-12-30")
     assert w is not None and prices.PRICES_DATE in w and "31 days" in w
 
 
@@ -127,3 +133,22 @@ def test_collect_batch_uses_submit_date_and_cached_rates(tmp_path, monkeypatch):
         mp.write_text(json.dumps(meta), encoding="utf-8")
         gs = collect_batch(gspec, gbid, gc)
         assert gs.est_cost_usd == pytest.approx(0.5 * (100 * want_in + 50 * want_out) / 1e6)
+
+
+def test_long_prompt_tiers_openai_and_gemini_pro():
+    # Checked 2026-11-29: OpenAI above 272K input tokens, gemini-3.1-pro-preview above 200K
+    assert prices.price_for("gpt-6.2-sol", input_tokens=272_000) == (2.0, 10.0)
+    assert prices.price_for("gpt-6.2-sol", input_tokens=300_000) == (4.0, 15.0)
+    assert prices.price_for("gemini-3.1-pro-preview", input_tokens=200_000) == (2.0, 12.0)
+    assert prices.price_for("gemini-3.1-pro-preview", input_tokens=200_001) == (4.0, 18.0)
+    # Long-prompt cached input doubles too: gpt-6.2-sol $0.20 cached above 272K
+    cost = prices.usage_cost("gpt-6.2-sol", 300_000, 100_000, 0, 0)
+    assert cost == pytest.approx((200_000 * 4.0 + 100_000 * 0.20) / 1e6)
+
+
+def test_creation_estimate_uses_long_prompt_tier():
+    from llmcoder.create import _call_estimate, long_prompt_note
+    text = "x" * (2 * 300_000)  # ~300K tokens at chars/2
+    est = _call_estimate("gpt-6.2-sol", "", text, 1000)
+    assert est == pytest.approx((300_000 * 4.0 + 1000 * 15.0) / 1e6)
+    assert "272K" in long_prompt_note("gpt-6.2-sol")

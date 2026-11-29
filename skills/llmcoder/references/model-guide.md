@@ -92,7 +92,7 @@ Sources:
 | `gpt-6-astra` | 10 / 50 / 1 | low … max (`none` → 400) | yes |
 | `gpt-6-sol` | 2 / 10 / 0.20 | none … max [medium] | **No** |
 | `gpt-6-luna` | 0.10 / 0.50 / 0.01 | none … max [medium] | yes |
-| `gpt-5.6-sol` / `-terra` / `-luna` | 4/20, 2/12, 0.20/1.20 | none … max [medium] | **No** |
+| `gpt-5.6-sol` / `-terra` / `-luna` | sol unpriced (promo $4/$20 ends 2026-11-30), 2/12/0.20, 0.20/1.20/0.02 | none … max [medium] | **No** |
 | `gpt-5.5` | 5 / 30 / 0.50 | none … xhigh [medium] | **No** |
 | `gpt-5.4` | 2.50 / 15 / 0.25 | none … xhigh [none] | yes |
 | `gpt-5.4-mini` (400K context) | 0.75 / 4.50 / 0.075 | none … xhigh [none] | yes |
@@ -100,7 +100,8 @@ Sources:
 Shutdowns:
 - **2026-12-11:** `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro` and their dated snapshots. Replacements: `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`.
 - **2027-04-01:** `gpt-5.1`, `gpt-5.4-nano`.
-- `gpt-5.2` is listed as current but its page was not read **(unverified)**.
+- `gpt-5.2`: $1.75 / $14 / $0.175 cached (OpenAI pricing page, 2026-11-29). Its context size is not on that page; llmcoder assumes 200K.
+- OpenAI prompts above 272K input tokens cost about 2× input and 1.5× output (relevant to category creation, not per-row coding).
 
 ### How to call
 - **Responses API is recommended for reasoning models.** Chat Completions is still supported for basic calls on every model above. v1.0.1 uses Chat Completions.

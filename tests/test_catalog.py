@@ -129,12 +129,12 @@ def test_structured_schema_shapes():
     assert "response_format" not in plain
 
 
-# gpt-5.2 is listed as current but the reference file gives no price for it.
-UNPRICED = {"gpt-5.2"}
+# gpt-5.6-sol: its promotional price ends 2026-11-30 and no later price is published (checked 2026-11-29).
+UNPRICED = {"gpt-5.6-sol"}
 
 
 def test_prices_cover_models():
-    assert prices.PRICES_DATE == "2026-11-26"
+    assert prices.PRICES_DATE == "2026-11-29"
     for m, spec in catalog.MODELS.items():
         if spec.status.startswith("shutdown:") or m in UNPRICED:
             continue

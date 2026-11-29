@@ -152,4 +152,4 @@ def test_unpriced_model_with_cap_refused(tmp_path, monkeypatch):
     proj = _init_ready(tmp_path)
     monkeypatch.setattr(cli, "sdk_client", lambda *a, **k: pytest.fail("must not build client"))
     with pytest.raises(SystemExit, match="no price"):
-        cli.main(["run", str(proj), "--model", "gpt-5.2", "--strategy", "few-shot", "--batch", "--cap", "5"])
+        cli.main(["run", str(proj), "--model", "gpt-5.6-sol", "--strategy", "few-shot", "--batch", "--cap", "5"])

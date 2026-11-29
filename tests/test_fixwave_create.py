@@ -95,7 +95,7 @@ def test_estimate_gate_cap_dollar_rule_and_yes(tmp_path):
     with pytest.raises(ValueError, match="above \\$1 and no cap"):
         check_creation_estimate(big, None, yes=False)
     check_creation_estimate(big, None, yes=True)
-    unpriced = estimate_creation(plan, "Prompt.", GenerationConfig("gpt-5.2", "none", ""))
+    unpriced = estimate_creation(plan, "Prompt.", GenerationConfig("gpt-5.6-sol", "none", ""))
     with pytest.raises(ValueError, match="No price is known"):
         check_creation_estimate(unpriced, None, yes=False)
 

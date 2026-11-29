@@ -303,7 +303,7 @@ def test_create_categories_cost_cap_and_unpriced_model_guards(tmp_path):
     write_codebook(proj, Codebook(categories=[Category(name="existing", definition="Pre-existing.")]))
 
     # Unpriced model refuses cap before calling provider
-    unpriced = GenerationConfig("gpt-5.2", "none", "")
+    unpriced = GenerationConfig("gpt-5.6-sol", "none", "")
     prov_never = FakeProvider([])
     with pytest.raises(ValueError, match="no price is known"):
         create_categories(proj, ds, "Prompt.", unpriced, prov_never, cost_cap_usd=1.0)
