@@ -997,7 +997,8 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         try:
             runs = _validated_runs(form)
             out = export_coded_csv(project_dir, runs, project_dir / "exports" / "coded_results.csv",
-                                   apply_reviews=bool(form.get("apply_reviews")))
+                                   apply_reviews=bool(form.get("apply_reviews")),
+                                   excel_safe=bool(form.get("excel_safe")))
         except (ValueError, FileNotFoundError, KeyError) as exc:
             return _TEMPLATES.TemplateResponse(
                 request, "export.html", _export_ctx(project_dir, str(exc)[:300], status_err=True), status_code=400)

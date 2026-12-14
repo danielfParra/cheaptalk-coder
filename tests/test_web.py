@@ -432,3 +432,23 @@ def test_web_rows_mode_readme_and_mode_mismatch(web_project, monkeypatch):
         r = client.post("/runs/estimate", data={"model": "claude-haiku-5-5", "strategy": "few-shot",
                                                 "subset_mode": "none", **extra})
         assert r.status_code == 400 and "subset" in r.text
+
+
+def test_coded_csv_download_excel_safe_checkbox(web_project, monkeypatch):
+    import llmcoder.review as review
+    import llmcoder.web.app as appmod
+
+    seen = {}
+
+    def spy(*a, **kw):
+        seen.update(kw)
+        return review.export_coded_csv(*a, **kw)
+
+    monkeypatch.setattr(appmod, "export_coded_csv", spy)
+    client = web_client(web_project)
+    page = client.get("/export").text
+    assert re.search(r'<input[^>]*name="excel_safe"[^>]*checked', page)
+    client.post("/export/coded-csv", data={"runs": ["run_a"], "excel_safe": "1"})
+    assert seen["excel_safe"] is True
+    client.post("/export/coded-csv", data={"runs": ["run_a"]})
+    assert seen["excel_safe"] is False

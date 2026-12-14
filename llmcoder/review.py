@@ -295,10 +295,29 @@ def collect_flagged_rows(
     return flagged
 
 
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def excel_safe_cell(value):
+    """Prefix ' to a text cell that a spreadsheet would run as a formula (CSV injection). Numbers, and text
+    that parses as a number such as "-1", are returned unchanged."""
+    if not isinstance(value, str) or not value.startswith(_FORMULA_START):
+        return value
+    try:
+        float(value)
+        return value
+    except ValueError:
+        return "'" + value
+
+
 def export_coded_csv(
-    project_dir: Path, run_ids: list[str], out_path: Path, *, apply_reviews: bool = True
+    project_dir: Path, run_ids: list[str], out_path: Path, *, apply_reviews: bool = True,
+    excel_safe: bool = False,
 ) -> Path:
-    """Write aggregated final labels per row (with `review.jsonl` overrides applied when enabled)."""
+    """Write aggregated final labels per row (with `review.jsonl` overrides applied when enabled).
+
+    `excel_safe` escapes text cells that a spreadsheet would run as formulas. It changes the data, so it is
+    for a file opened in Excel or Sheets, not one read back by analysis scripts."""
     project_dir = Path(project_dir)
     cfg = load_project(project_dir)
     ds = load_project_dataset(cfg)  # the researcher's export joins the ORIGINAL text back by row_id (spec §5.9.2)
@@ -341,6 +360,8 @@ def export_coded_csv(
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".csv.tmp")
+    if excel_safe:
+        records = [{k: excel_safe_cell(v) for k, v in rec.items()} for rec in records]
     pd.DataFrame(records, columns=cols).to_csv(tmp, index=False, encoding="utf-8")
     replace_with_retry(tmp, out, f"The file {out} is locked. Close it in other programs and try again.")
     return out

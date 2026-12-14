@@ -182,3 +182,28 @@ def test_review_card_shows_context(tmp_path):
     proj = _setup_two_runs(tmp_path)
     html = web_client(proj).get("/review").text
     assert "msg zero" in html and "Earlier in game" in html
+
+
+def test_excel_safe_cell_escapes_formulas_only():
+    from llmcoder.review import excel_safe_cell
+
+    assert excel_safe_cell('=HYPERLINK("http://x","y")') == '\'=HYPERLINK("http://x","y")'
+    for s in ("+1 deal", "-- hi", "@SUM(A1)", "\tx", "\rx"):
+        assert excel_safe_cell(s) == "'" + s
+    for v in ("-1", "-0.5", "+3", "1e-3", "hello", "", -1, -0.5, True, None):
+        assert excel_safe_cell(v) == v
+
+
+def test_export_coded_csv_excel_safe_option(tmp_path):
+    csv = write_csv(tmp_path / "data_src", ['=HYPERLINK("http://evil","x")', "-1", "plain"])
+    prompts = write_prompts(tmp_path / "prompts_src")
+    proj = tmp_path / "proj"
+    init_project(proj, csv, "msg", "game", ["subj"], prompts, ["a", "b"])
+
+    raw = pd.read_csv(export_coded_csv(proj, [], proj / "exports" / "raw.csv"), dtype=str)
+    assert raw.loc[0, "original_message"].startswith("=")  # default: data untouched
+
+    safe = pd.read_csv(export_coded_csv(proj, [], proj / "exports" / "safe.csv", excel_safe=True), dtype=str)
+    assert safe.loc[0, "original_message"].startswith("'=")
+    assert safe.loc[1, "original_message"] == "-1"
+    assert safe.loc[2, "original_message"] == "plain"

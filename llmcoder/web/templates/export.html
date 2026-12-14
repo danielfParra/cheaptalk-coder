@@ -29,6 +29,10 @@
           <input type="checkbox" name="apply_reviews" value="1" checked>
           <span>Apply review.jsonl overrides over model outputs</span>
         </label>
+        <label class="check-row">
+          <input type="checkbox" name="excel_safe" value="1" checked>
+          <span>Excel-safe: put ' before text that starts with = + - @ so a spreadsheet will not run it as a formula (leave off for a file you read in R, Stata or Python)</span>
+        </label>
         <div class="btn-row">
           <button class="btn btn--primary" type="submit">Download coded CSV</button>
         </div>
