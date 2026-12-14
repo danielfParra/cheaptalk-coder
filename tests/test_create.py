@@ -296,7 +296,9 @@ def test_create_categories_chunked_merge_covers_every_row(tmp_path):
     assert [c.name for c in load_codebook(proj).categories] == ["merged_theme", "secondary"]
 
 
-def test_create_categories_cost_cap_and_unpriced_model_guards(tmp_path):
+def test_create_categories_cost_cap_and_unpriced_model_guards(tmp_path, monkeypatch):
+    from llmcoder.prices import PRICES
+    monkeypatch.delitem(PRICES, "gpt-5.6-sol")  # stands in for a model with no published price
     ds, groups = _make_grouped_dataset(tmp_path)
     proj = tmp_path / "proj"
     # Seed an existing v1 codebook to confirm cap interruption does not overwrite it

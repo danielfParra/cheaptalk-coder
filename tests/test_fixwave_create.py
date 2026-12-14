@@ -82,7 +82,9 @@ def test_estimate_is_input_over_two_plus_max_tokens_per_call(tmp_path):
     assert estimate_creation(chunked, "Prompt.", GEN).calls == len(chunked.chunks) + 1
 
 
-def test_estimate_gate_cap_dollar_rule_and_yes(tmp_path):
+def test_estimate_gate_cap_dollar_rule_and_yes(tmp_path, monkeypatch):
+    from llmcoder.prices import PRICES
+    monkeypatch.delitem(PRICES, "gpt-5.6-sol")  # stands in for a model with no published price
     _, ds, groups = _grouped(tmp_path)
     plan = plan_chunks(ds, "Prompt.", max_input_tokens=10_000, group_values=groups)
     est = estimate_creation(plan, "Prompt.", GEN)

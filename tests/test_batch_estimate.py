@@ -150,6 +150,7 @@ def test_haiku_long_prompt_tier_guard(tmp_path):
 
 def test_unpriced_model_with_cap_refused(tmp_path, monkeypatch):
     proj = _init_ready(tmp_path)
+    monkeypatch.delitem(PRICES, "gpt-5.6-sol")  # stands in for a model with no published price
     monkeypatch.setattr(cli, "sdk_client", lambda *a, **k: pytest.fail("must not build client"))
     with pytest.raises(SystemExit, match="no price"):
         cli.main(["run", str(proj), "--model", "gpt-5.6-sol", "--strategy", "few-shot", "--batch", "--cap", "5"])

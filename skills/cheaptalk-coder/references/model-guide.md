@@ -92,7 +92,7 @@ Sources:
 | `gpt-6-astra` | 10 / 50 / 1 | low … max (`none` → 400) | yes |
 | `gpt-6-sol` | 2 / 10 / 0.20 | none … max [medium] | **No** |
 | `gpt-6-luna` | 0.10 / 0.50 / 0.01 | none … max [medium] | yes |
-| `gpt-5.6-sol` / `-terra` / `-luna` | sol unpriced (promo $4/$20 ends 2026-11-30), 2/12/0.20, 0.20/1.20/0.02 | none … max [medium] | **No** |
+| `gpt-5.6-sol` / `-terra` / `-luna` | sol 5/30/0.50 (since its promo ended 2026-11-30; checked 2026-12-14), 2/12/0.20, 0.20/1.20/0.02 | none … max [medium] | **No** |
 | `gpt-5.5` | 5 / 30 / 0.50 | none … xhigh [medium] | **No** |
 | `gpt-5.4` | 2.50 / 15 / 0.25 | none … xhigh [none] | yes |
 | `gpt-5.4-mini` (400K context) | 0.75 / 4.50 / 0.075 | none … xhigh [none] | yes |
@@ -145,7 +145,7 @@ Sources (ai.google.dev/gemini-api/docs/* redirects to aistudio.google.com/docs/*
 | `gemini-4-neon` | 3.00 / 15.00 (1.50 / 7.50) | low, medium, high, xhigh [high]; `minimal` → error | **No** |
 | `gemini-4-hydrogen` (stable) | 1.50 / 7.50 (0.75 / 3.75) | low, medium, high, xhigh [high] | **No** |
 | `gemini-4-carbon` | 2.00 / 10.00 → **4.00 / 20.00 from 2026-12-01** | low, medium, high [medium] | **No** |
-| `gemini-4-argon` | same as carbon, price doubles 2026-12-01 | low, medium, high [medium] | yes |
+| `gemini-4-argon` | same as carbon (4.00 / 20.00); **deprecated**: from 2026-12-15 Google serves it as carbon | low, medium, high [medium] | yes |
 | `gemini-3.8-flash` | 0.75 / 3.75 → **1.50 / 7.50 from 2027-01-01** | low, medium, high [medium]; no `minimal` | yes |
 | `gemini-3.6-flash` | same as 3.8 Flash | minimal, low, medium, high [medium] | **No** |
 | `gemini-3.5-flash-lite` | 0.30 / 2.50 (0.15 / 1.25) | minimal, low, medium, high [minimal] | yes |

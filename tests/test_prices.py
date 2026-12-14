@@ -70,12 +70,12 @@ def test_date_effective_prices_and_stale_warning():
         assert prices.price_for(m, on="2026-12-31") == (0.75, 3.75)
         assert prices.price_for(m, on="2027-01-01") == (1.50, 7.50)
 
-    # gpt-5.6-sol: its $4 / $20 promotion ends 2026-11-30 with no published later price, so it is unpriced
-    assert prices.price_for("gpt-5.6-sol", on="2026-12-01") is None
-    assert prices.usage_cost("gpt-5.6-sol", 100, 0, 0, 10) is None
+    # gpt-5.6-sol: standard price after its promotion ended 2026-11-30 (checked 2026-12-14)
+    assert prices.price_for("gpt-5.6-sol", on="2026-12-14") == (5.0, 30.0)
+    assert prices.price_for("gpt-5.6-sol", input_tokens=300_000) == (10.0, 45.0)
 
-    assert prices.stale_warning("2026-12-29") is None
-    w = prices.stale_warning("2026-12-30")
+    assert prices.stale_warning("2027-01-13") is None
+    w = prices.stale_warning("2027-01-14")
     assert w is not None and prices.PRICES_DATE in w and "31 days" in w
 
 
