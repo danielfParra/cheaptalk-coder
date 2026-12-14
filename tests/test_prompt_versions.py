@@ -377,3 +377,88 @@ def test_web_examples_text_only_pii_refused(cb_proj):
     r = c.post("/codebook/examples", data={"ex_category": ["a"], "ex_row_id": [""], "ex_text": ["let us split evenly"]})
     assert r.status_code == 200
     assert load_codebook(cb_proj).categories[0].examples == [Example(text="let us split evenly")]
+
+
+def _spec_text(spec_path):
+    return load_spec(spec_path).sections
+
+
+def test_hand_edit_after_a_run_freezes_the_billed_text(proj, started, capsys):
+    assert cli.main(["run", str(proj), *RUN]) == 0
+    first = _spec_text(started[-1])
+    (proj / "prompts" / "role.txt").write_text("Hand edited.", encoding="utf-8")
+    assert cli.main(["run", str(proj), *RUN]) == 0
+    assert load_spec(started[-1]).prompt_version == 2
+    assert _spec_text(started[-1]).role == "Hand edited."
+    assert (proj / "prompts_history" / "v1" / "role.txt").read_text(encoding="utf-8") == "Role."
+    assert "edited outside" in capsys.readouterr().err
+    assert cli.main(["run", str(proj), *RUN, "--prompt-version", "1"]) == 0
+    assert _spec_text(started[-1]) == first
+
+
+def test_pinning_the_current_version_after_a_hand_edit_gives_the_billed_text(proj, started):
+    assert cli.main(["run", str(proj), *RUN]) == 0
+    first = _spec_text(started[-1])
+    (proj / "prompts" / "role.txt").write_text("Hand edited.", encoding="utf-8")
+    assert cli.main(["run", str(proj), *RUN, "--prompt-version", "1"]) == 0
+    assert _spec_text(started[-1]) == first
+
+
+def test_hand_edit_without_runs_keeps_the_version(proj, started):
+    (proj / "prompts" / "role.txt").write_text("Hand edited.", encoding="utf-8")
+    assert cli.main(["run", str(proj), *RUN]) == 0
+    assert load_spec(started[-1]).prompt_version == 1
+    assert not (proj / "prompts_history").exists()
+
+
+def test_editor_save_then_run_does_not_bump_again(proj, started):
+    from llmcoder.prompt_versions import write_sections
+    assert cli.main(["run", str(proj), *RUN]) == 0
+    assert write_sections(proj, {"role": "Saved in editor."}) == 2
+    assert cli.main(["run", str(proj), *RUN]) == 0
+    assert load_spec(started[-1]).prompt_version == 2
+    assert cli.main(["run", str(proj), *RUN]) == 0
+    assert load_spec(started[-1]).prompt_version == 2
+
+
+def test_editor_save_after_a_hand_edit_bump_keeps_numbers_aligned(proj, started):
+    from llmcoder.prompt_versions import write_sections
+    assert cli.main(["run", str(proj), *RUN]) == 0
+    (proj / "prompts" / "role.txt").write_text("Hand edited.", encoding="utf-8")
+    assert write_sections(proj, {"context": "New ctx."}) == 3
+    assert (proj / "prompts_history" / "v1" / "role.txt").read_text(encoding="utf-8") == "Role."
+    assert (proj / "prompts_history" / "v2" / "role.txt").read_text(encoding="utf-8") == "Hand edited."
+    assert (proj / "prompts_history" / "v2" / "context.txt").read_text(encoding="utf-8") == "Ctx."
+
+
+def test_repeated_runs_without_edits_never_bump(proj, started):
+    for strategy in ("zero-shot", "few-shot", "zero-shot"):
+        assert cli.main(["run", str(proj), "--model", MODEL, "--strategy", strategy]) == 0
+    assert load_spec(started[-1]).prompt_version == 1
+    assert not (proj / "prompts_history").exists()
+
+
+def test_old_spec_missing_newer_section_keys_does_not_bump(proj, started):
+    assert cli.main(["run", str(proj), *RUN]) == 0
+    data = json.loads(started[-1].read_text(encoding="utf-8"))
+    for key in ("zero_shot_cot", "few_shot_cot"):
+        data["sections"].pop(key, None)
+    started[-1].write_text(json.dumps(data), encoding="utf-8")
+    assert cli.main(["run", str(proj), *RUN]) == 0
+    assert load_spec(started[-1]).prompt_version == 1
+
+
+def test_codebook_built_task_never_bumps(tmp_path, started):
+    csv = write_csv(tmp_path / "src")
+    cb = Codebook(categories=[Category(name="a", definition="A."), Category(name="b", definition="B.")])
+    (tmp_path / "cb.yaml").write_text(yaml.safe_dump(to_dict(cb), sort_keys=False), encoding="utf-8")
+    p = tmp_path / "proj"
+    assert cli.main(["init", str(p), "--csv", str(csv), "--message-col", "msg", "--from-codebook",
+                     str(tmp_path / "cb.yaml")]) == 0
+    cli.main(["pii", str(p)])
+    (p / "prompts").mkdir(exist_ok=True)
+    for strategy in ("zero-shot", "zero-shot"):
+        assert cli.main(["run", str(p), "--model", MODEL, "--strategy", strategy]) == 0
+    (p / "prompts" / "role.txt").write_text("Role from a file.", encoding="utf-8")
+    assert cli.main(["run", str(p), *RUN]) == 0
+    assert load_spec(started[-1]).prompt_version == 1

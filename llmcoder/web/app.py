@@ -47,6 +47,7 @@ from llmcoder.project import (
     save_project,
 )
 from llmcoder.prompt_versions import (SECTION_FILES, apply_suggestions, current_version, history_versions,
+                                      sync_prompt_version,
                                       prompts_path, write_sections)
 from llmcoder.prompt import CODE_ORDER, MANUSCRIPT_ORDER, STRATEGY_FOLDERS, assemble_prompt
 from llmcoder.providers import sdk_client
@@ -641,6 +642,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         """Specs, batch flag, expected output tokens, and the subset flags (for the README reproduce command)."""
         from llmcoder.cli import resolve_generation
 
+        sync_prompt_version(project_dir)  # a hand edit after a billed run becomes a new version
         cfg = load_project(project_dir)
         ds = load_sendable_dataset(project_dir, cfg)
         check_prompts_fresh(project_dir, cfg, use_existing=bool(form.get("use_existing_prompts")))

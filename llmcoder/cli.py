@@ -33,6 +33,7 @@ from llmcoder.project import (apply_pii_actions, check_prompts_fresh, codebook_s
                               scan_project)
 from llmcoder.prompt import STRATEGY_FOLDERS
 from llmcoder.prompt_versions import (apply_suggestions, current_version, prompt_dir_for_version,
+                                      sync_prompt_version,
                                       version_codebook_sha)
 from llmcoder.providers import FatalError, make_provider, sdk_client
 from llmcoder.redact import redact
@@ -194,6 +195,9 @@ def cmd_run(args) -> int:
     key = get_key(provider)
     dataset = load_sendable_dataset(project_dir, cfg, orig=load_project_dataset(cfg))
     chosen_ids, base_row_ids = _select_subset(args, project_dir, cfg, dataset)
+    if notice := sync_prompt_version(project_dir):
+        print(notice, file=sys.stderr)
+        cfg = load_project(project_dir)
     if args.prompt_version is not None:  # an explicit saved version: run it as it was
         vdir = prompt_dir_for_version(project_dir, args.prompt_version)
         cur_cb = codebook_sha256(project_dir)

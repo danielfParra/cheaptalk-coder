@@ -5,15 +5,17 @@ The run id depends on the prompt text only (never on the version number): runnin
 the original run id, and an edit that changes the text gives a new one."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
+from dataclasses import asdict
 from pathlib import Path
 
 from llmcoder.guidance import PromptSuggestion
 from llmcoder.pii import describe_kinds
 from llmcoder.project import load_project, record_prompts_codebook, save_project
-from llmcoder.prompt import _OPTIONAL, _REQUIRED
+from llmcoder.prompt import _OPTIONAL, _REQUIRED, PromptSections, load_prompt_dir
 
 HISTORY_DIR = "prompts_history"
 # PromptSections field -> file name: the only files an editor may write (never taken from a form)
@@ -38,10 +40,74 @@ def current_version(project_dir: Path, cfg: dict | None = None) -> int:
     return int(cfg.get("prompt_version") or 1)
 
 
+def _billed_sections(project_dir: Path, version: int) -> list[tuple[str, PromptSections]]:
+    """(created time, sections) of every run whose spec recorded prompt version `version`."""
+    found = []
+    for spec_path in (Path(project_dir) / "runs").glob("*/spec.json"):
+        try:
+            d = json.loads(spec_path.read_text(encoding="utf-8"))
+            if not (isinstance(d, dict) and d.get("prompt_version") == version):
+                continue
+            sections = PromptSections(**d["sections"])  # old specs lack newer optional fields
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        created = ""
+        try:
+            created = json.loads((spec_path.parent / "manifest.json").read_text(encoding="utf-8"))["created_utc"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        found.append((created, sections))
+    return found
+
+
+def sync_prompt_version(project_dir: Path) -> str | None:
+    """Catch hand edits to prompts/ (made outside the editor, so never snapshotted).
+
+    If a run used the current version N and prompts/ no longer holds the text that run sent, N's text is
+    rebuilt in prompts_history/vN/ from that run's spec.json and the edited files become version N+1, so
+    `--prompt-version N` gives the billed text back. An edit nothing has run yet stays version N. Returns a
+    notice when it bumped the version, else None."""
+    project_dir = Path(project_dir)
+    cfg = load_project(project_dir)
+    pdir = prompts_path(project_dir, cfg)
+    cur = current_version(project_dir, cfg)
+    if not pdir.is_dir() or (project_dir / HISTORY_DIR / f"v{cur}").is_dir():
+        return None
+    # only a plain prompt-file project: when the task is built from codebook.yaml, the sections a run sent
+    # also depend on the codebook, and a codebook edit is handled by its own run id and stale check
+    if not any(p.name.lower() == "classificationtask.txt" for p in pdir.iterdir() if p.is_file()):
+        return None
+    try:
+        live = load_prompt_dir(pdir)
+    except FileNotFoundError:
+        return None
+    differing = [(t, sec) for t, sec in _billed_sections(project_dir, cur) if sec != live]
+    if not differing:
+        return None
+    billed = asdict(max(differing, key=lambda item: item[0])[1])  # the latest run's text
+    dest = project_dir / HISTORY_DIR / f"v{cur}"
+    tmp = dest.with_name(f".tmp-v{cur}")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
+    for field, filename in SECTION_FILES.items():
+        text = billed.get(field) or ""
+        if field in _REQUIRED or text:
+            (tmp / filename).write_bytes(text.encode("utf-8"))
+    os.replace(tmp, dest)
+    cfg["prompt_version_codebooks"] = {**(cfg.get("prompt_version_codebooks") or {}),
+                                       str(cur): cfg.get("prompts_codebook_sha256")}
+    cfg["prompt_version"] = cur + 1
+    save_project(project_dir, cfg)
+    return (f"{pdir.name}/ was edited outside the prompt editor after a run used prompt version {cur}. "
+            f"That run's text is saved in {HISTORY_DIR}/v{cur}/ and the edited files are now version {cur + 1}.")
+
+
 def snapshot_prompts(project_dir: Path) -> int:
     """Copy the current prompts/ into prompts_history/v{n}/ (n = 1 + the highest saved version) and make
     the next version current. Returns the new current version."""
     project_dir = Path(project_dir)
+    sync_prompt_version(project_dir)
     cfg = load_project(project_dir)
     src = prompts_path(project_dir, cfg)
     if not src.is_dir():
