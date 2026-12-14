@@ -65,8 +65,11 @@ def test_loaded_page_fetches_no_external_host():
         text = f.read_text(encoding="utf-8", errors="replace")
         if f.suffix in {".css", ".js", ".mjs"}:
             text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        allowed = ALLOWED_HOSTS | ({"github.com"} if f == INDEX.resolve() else set())  # repo/video links, never fetched
         for host in re.findall(r"https?://([A-Za-z0-9.-]+)", text):
-            assert host in ALLOWED_HOSTS, f"{f.relative_to(SITE)} mentions external host {host}"
+            assert host in allowed, f"{f.relative_to(SITE)} mentions external host {host}"
+    page = INDEX.read_text(encoding="utf-8")
+    assert not re.search(r"""(?:src|poster)\s*=\s*["']https?://""", page)  # links only, nothing loaded from a host
 
 
 def test_no_dangling_local_references_in_the_page():
@@ -84,12 +87,13 @@ def test_no_font_cdn_and_no_unused_kit_weight():
 
 def test_placeholders_and_install_paths():
     text = INDEX.read_text(encoding="utf-8")
-    assert "{{REPO_URL}}" in text and "{{VIDEO_URL}}" in text
-    assert "/plugin marketplace add {{REPO_URL}}" in text
+    assert "{{" not in text  # every placeholder is filled
+    assert "/plugin marketplace add https://github.com/danielfParra/cheaptalk-coder.git" in text
     assert "/plugin install cheaptalk-coder@cheaptalk-coder" in text
-    assert 'pip install "git+{{REPO_URL}}"' in text
+    assert 'pip install "git+https://github.com/danielfParra/cheaptalk-coder.git"' in text
     assert "pip install -e ./cheaptalk-coder" not in text  # there is no local checkout on a fresh machine
-    assert "github.com" not in text
+    assert set(re.findall(r"https://github\.com/[^\s\"<)]+", text)) <= {
+        "https://github.com/danielfParra/cheaptalk-coder.git", "https://github.com/danielfParra/cheaptalk-coder/releases/download/v0.1.0/cheaptalk-coder-walkthrough.mp4"}
 
 
 def _code_blocks(text: str) -> list[str]:
@@ -104,7 +108,7 @@ def test_every_cli_command_on_the_page_parses_with_the_real_parser():
             line = line.strip()
             if not line.startswith("cheaptalk-coder "):
                 continue
-            argv = shlex.split(line.replace("{{REPO_URL}}", "https://example.invalid/r.git"))[1:]
+            argv = shlex.split(line)[1:]
             try:
                 parser.parse_args(argv)
             except SystemExit:
@@ -117,12 +121,12 @@ def test_beginner_prompt_is_complete_and_keeps_data_local():
     blocks = {m: b for m, b in zip(re.findall(r'<code id="([^"]+)"', INDEX.read_text(encoding="utf-8")),
                                    _code_blocks(INDEX.read_text(encoding="utf-8")))}
     prompt = blocks["cmd-beginner"]
-    assert "{{REPO_URL}}" in prompt and "virtual environment" in prompt
+    assert "https://github.com/danielfParra/cheaptalk-coder.git" in prompt and "virtual environment" in prompt
     assert 'pytest -m "not live"' in prompt and "cheaptalk-coder skill" in prompt
     assert "pilot" in prompt and "cost estimate" in prompt
     assert "stays on my computer, except the messages I choose to send to the AI provider I pick" in prompt
     assert "Do not upload my data anywhere else" in prompt
-    assert not re.search(r"https?://", prompt)
+    assert set(re.findall(r"https?://[^\s)\"]+", prompt)) == {"https://github.com/danielfParra/cheaptalk-coder.git"}  # the repository only
 
 
 def test_copy_is_accurate_about_where_data_goes():

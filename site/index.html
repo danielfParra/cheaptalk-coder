@@ -476,7 +476,7 @@
           <figure class="frame frame--split frame--video">
             <img class="frame__img" src="media/demo-poster.png" alt="Poster of the 81-second cheaptalk-coder walkthrough across the six workbench screens.">
           </figure>
-          <p><a class="link" href="{{VIDEO_URL}}">Watch the 81-second walkthrough</a></p>
+          <p><a class="link" href="https://github.com/danielfParra/cheaptalk-coder/releases/download/v0.1.0/cheaptalk-coder-walkthrough.mp4">Download the 81-second walkthrough (mp4, 5 MB)</a></p>
         </div>
       </div>
     </div>
@@ -647,11 +647,11 @@
               </div>
               <div class="ui-term__screen">
                 <pre><code id="cmd-claude"># 1. In Claude Code: add the marketplace and install the plugin
-/plugin marketplace add {{REPO_URL}}
+/plugin marketplace add https://github.com/danielfParra/cheaptalk-coder.git
 /plugin install cheaptalk-coder@cheaptalk-coder
 
 # 2. In your terminal: install the Python package it drives
-pip install "git+{{REPO_URL}}"
+pip install "git+https://github.com/danielfParra/cheaptalk-coder.git"
 
 # 3. Start the skill: type /cheaptalk-coder:cheaptalk-coder  (or say "use cheaptalk-coder")</code></pre>
                 <p class="install-note">Requires Python 3.11+ and Claude Code. No clone needed.</p>
@@ -667,7 +667,7 @@ pip install "git+{{REPO_URL}}"
               </div>
               <div class="ui-term__screen">
                 <pre><code id="cmd-codex"># 1. Get the code and install the package
-git clone {{REPO_URL}} cheaptalk-coder
+git clone https://github.com/danielfParra/cheaptalk-coder.git cheaptalk-coder
 pip install ./cheaptalk-coder
 
 # 2. Copy the skill (macOS / Linux)
@@ -690,7 +690,7 @@ Copy-Item -Recurse ./cheaptalk-coder/skills/cheaptalk-coder "$HOME\.codex\skills
               </div>
               <div class="ui-term__screen">
                 <pre><code id="cmd-agy"># 1. Get the code and install the package
-git clone {{REPO_URL}} cheaptalk-coder
+git clone https://github.com/danielfParra/cheaptalk-coder.git cheaptalk-coder
 pip install ./cheaptalk-coder
 
 # 2. Copy the skill (macOS / Linux)
@@ -712,7 +712,7 @@ Copy-Item -Recurse ./cheaptalk-coder/skills/cheaptalk-coder "$HOME\.agents\skill
                 <button class="copy-link" type="button" data-copy-target="cmd-pip">Copy command</button>
               </div>
               <div class="ui-term__screen">
-                <pre><code id="cmd-pip">pip install "git+{{REPO_URL}}"
+                <pre><code id="cmd-pip">pip install "git+https://github.com/danielfParra/cheaptalk-coder.git"
 cheaptalk-coder init study --csv chat.csv --message-col message --labels cooperation,threat
 cheaptalk-coder pii study --mask
 cheaptalk-coder serve study --port 8765</code></pre>
@@ -746,7 +746,7 @@ cheaptalk-coder serve study --port 8765</code></pre>
             <div class="ui-term__screen">
               <pre><code id="cmd-beginner">Help me set up cheaptalk-coder, a tool that codes research text with AI models.
 
-1. Create a Python virtual environment in this folder and install cheaptalk-coder into it from {{REPO_URL}} (pip install "git+{{REPO_URL}}"). Also clone the repository so you can install the dev extras and run its tests.
+1. Create a Python virtual environment in this folder and install cheaptalk-coder into it from https://github.com/danielfParra/cheaptalk-coder.git (pip install "git+https://github.com/danielfParra/cheaptalk-coder.git"). Also clone the repository so you can install the dev extras and run its tests.
 2. Run the offline tests only (pytest -m "not live"). They never call an AI provider. Tell me the result.
 3. Start the cheaptalk-coder skill and guide me through my first project step by step: my CSV, the codebook, a personal-data check, and a small pilot with a cost estimate shown before anything is spent.
 
