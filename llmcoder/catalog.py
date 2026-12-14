@@ -53,7 +53,10 @@ MODELS = {
     "gemini-3.1-flash-lite": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "minimal",
                                        status="shutdown:2027-05-07", **GEMINI_CTX),
     "gemini-3.8-flash": ModelSpec("gemini", ("low", "medium", "high"), "medium", **GEMINI_CTX),
-    "gemini-4-argon": ModelSpec("gemini", ("low", "medium", "high"), "medium", **GEMINI4, **GEMINI_CTX),
+    # deprecated: from 2026-12-15 Google answers gemini-4-argon requests with gemini-4-carbon (pricing page,
+    # checked 2026-12-14), so a run labelled argon would not be argon
+    "gemini-4-argon": ModelSpec("gemini", ("low", "medium", "high"), "medium", status="shutdown:2026-12-15",
+                                **GEMINI4, **GEMINI_CTX),
     "gemini-3.5-flash-lite": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "minimal", **GEMINI_CTX),
     "gemini-3.1-pro-preview": ModelSpec("gemini", ("low", "medium", "high"), "high", status="preview", **GEMINI_CTX),
     "gemini-3-flash-preview": ModelSpec("gemini", ("minimal", "low", "medium", "high"), "high", status="preview", **GEMINI_CTX),

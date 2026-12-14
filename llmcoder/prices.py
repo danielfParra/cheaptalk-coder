@@ -147,6 +147,8 @@ OPENAI_CACHED: dict[str, float] = {
 GEMINI_CACHE_READ = {"gemini-4-neon": 0.05, "gemini-4-hydrogen": 0.05, "gemini-4-carbon": 0.05,
                      "gemini-4-argon": 0.05}
 GEMINI_CACHE_READ_DEFAULT = 0.10
+# Not modelled yet (announced on the pricing page, checked 2026-12-14): from 2027-01-12 cache writes on all
+# Gemini 4 models cost 1.25x the input price (5-minute minimum TTL; reads stay 0.05x). Add it at the next re-check.
 
 
 def _provider(model: str) -> str | None:

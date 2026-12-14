@@ -9,7 +9,7 @@ import textwrap
 from datetime import date
 from pathlib import Path
 
-from llmcoder import check_models
+from llmcoder import check_models, prices
 from llmcoder.agreement import agreement_table, disagreements, write_agreement
 from llmcoder.batch import (BatchCollectError, BatchNotReadyError, BatchPendingError, abandon_batch,
                             collect_batch, estimate_batch, submit_batch)
@@ -49,12 +49,22 @@ _USER_ERRORS = (ValueError, FileNotFoundError, KeyMissingError, RunLockedError, 
                 BatchNotReadyError, BatchCollectError, ExportConflictError)
 
 
+# why a retired model cannot simply be run under its old name
+RETIRED_NOTES = {"gemini-4-argon": ": Google now answers it with gemini-4-carbon, so the run would not be argon "
+                                  "(use gemini-4-carbon)"}
+
+
 def resolve_generation(model: str, effort: str | None, thinking: str | None,
                        temps: list[float] | None, max_tokens: int | None = None) -> GenerationConfig:
     """Pick effort/thinking so the requested temperatures are allowed where the model can do so."""
     if model not in MODELS:
         raise SystemExit(f"Unknown model: {model}. Known models: {', '.join(MODELS)}")
     spec = MODELS[model]
+    if spec.status.startswith("shutdown:"):
+        retired = spec.status.split(":", 1)[1]
+        if prices.today().isoformat() >= retired:
+            note = RETIRED_NOTES.get(model, "")
+            raise SystemExit(f"{model} was retired on {retired}{note}. Choose another model.")
     temps = list(temps or [])
     if temps:
         if thinking is None and "disabled" in spec.thinking_modes:

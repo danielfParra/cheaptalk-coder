@@ -193,3 +193,16 @@ def test_haiku_disabled_accepted_at_low_medium_high(effort):
 def test_opus_and_sonnet_5_5_reject_disabled(model):
     with pytest.raises(ValueError, match="Unsupported thinking mode"):
         GenerationConfig(model, "low", "disabled").validate()
+
+
+def test_retired_model_is_refused_from_its_shutdown_date(monkeypatch):
+    from datetime import date
+    from llmcoder import cli, prices
+
+    assert catalog.MODELS["gemini-4-argon"].status == "shutdown:2026-12-15"
+    monkeypatch.setattr(prices, "today", lambda: date(2026, 12, 14))
+    assert cli.resolve_generation("gemini-4-argon", None, None, []).model == "gemini-4-argon"
+    monkeypatch.setattr(prices, "today", lambda: date(2026, 12, 15))
+    with pytest.raises(SystemExit, match="retired on 2026-12-15.*gemini-4-carbon"):
+        cli.resolve_generation("gemini-4-argon", None, None, [])
+    assert cli.resolve_generation("gemini-4-carbon", None, None, []).model == "gemini-4-carbon"
