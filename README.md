@@ -25,8 +25,9 @@
 - **Versioned `codebook.yaml` & inductive category creation** — Validate and version codebooks (`codebook write`, `codebook validate`, `codebook history`), enforce logical category rules (`codebook check`), and draft categories from `.txt`, `.md`, or `.pdf` experiment instructions via full-dataset chunking (`create plan` / `create run`) with zero silent sampling.
 - **Cost transparency & 50% Batch API mode** — Prints token and dollar estimates up front, enforces hard USD spending caps (`--cap`), models provider prompt-caching pricing, and supports asynchronous batch submission and collection (`--batch`, `collect`, `--abandon`).
 - **Reproducible pilot-first workflow** — Draw deterministic stratified samples (`--sample`, `--seed`, `--stratify`, `--stratify-length`), code remaining rows after a pilot (`--exclude-run`), track versioned prompt edits (`prompts_history/vK/`, `--prompt-version`), and freeze content-hashed run IDs, `spec.json`, `manifest.json`, and `raw_responses.jsonl`.
+- **Safe reruns** — A hand edit to `prompts/` after a run becomes a new prompt version, so `--prompt-version N` always gives back the text that was billed. Retired models are refused from their shutdown date, so a run is never silently answered by a different model.
 - **Inter-rater agreement & human review** — Compute nominal Krippendorff's alpha across runs or models (`agree`), export `disagreements.csv`, and inspect flagged rows side by side in the local workbench with human overrides logged to `review.jsonl`.
-- **Selective replication exports & paper-pipeline parity** — Export paper-layout CSVs (`export --paper-layout ... --paper`) with `.llmcoder_export.json` provenance protection, build selective replication ZIP bundles from the workbench (omitting participant messages unless explicitly opted in), and maintain documented parity with `Code/text_llms_new.py` ([`docs/parity.md`](docs/parity.md)).
+- **Selective replication exports & paper-pipeline parity** — Export paper-layout CSVs (`export --paper-layout ... --paper`) with `.llmcoder_export.json` provenance protection, build selective replication ZIP bundles from the workbench (omitting participant messages unless explicitly opted in), and maintain documented parity with the paper's original coding pipeline ([`docs/parity.md`](docs/parity.md)).
 
 ---
 
@@ -60,6 +61,7 @@ The server binds strictly to `127.0.0.1`, loads zero remote CDNs, and enforces o
 | **Pre-flight PII guard** | Regex scan and local redaction into `data/sendable.csv`; original CSV stays outside sent payloads. |
 | **Pre-run data-flow panel** | Prints exact columns sent, local-only kept-column notices, cloud-sync folder warnings (Dropbox, OneDrive, Google Drive), and agent conversation log notices in skill mode. |
 | **Workbench assets** | Vendored HTMX and local static assets with zero external CDNs. |
+| **Coded CSV download** | Optional Excel-safe mode (on by default in the workbench) prefixes `'` to text starting with `= + - @`, so a spreadsheet will not run it as a formula. |
 | **Replication ZIPs** | Raw participant messages (`data/sendable.csv` and `original_message`) are excluded by default unless explicitly checked. |
 
 ---
@@ -89,6 +91,8 @@ pip install "git+https://github.com/danielfParra/cheaptalk-coder.git"
 
 ### Codex
 
+> Untested: the skill folder below follows Codex's skills convention but has not been verified with a Codex install yet.
+
 ```bash
 # 1. Clone and install the package
 git clone https://github.com/danielfParra/cheaptalk-coder.git cheaptalk-coder
@@ -106,6 +110,8 @@ Copy-Item -Recurse ./cheaptalk-coder/skills/cheaptalk-coder "$HOME\.codex\skills
 Then start the skill by typing `/cheaptalk-coder` (or saying `"use cheaptalk-coder"`).
 
 ### Antigravity
+
+> Untested: the skill folder below follows Antigravity's agent skills convention but has not been verified with an Antigravity install yet.
 
 ```bash
 # 1. Clone and install the package
@@ -127,14 +133,24 @@ Then invoke `/cheaptalk-coder` (or say `"use cheaptalk-coder"`) inside your proj
 
 ## Quickstart
 
-Run a reproducible pilot, inspect agreement and flagged rows, and complete the remaining dataset in 50% batch mode:
+Run a reproducible pilot, inspect agreement and flagged rows, and complete the remaining dataset in 50% batch mode. The prompt is built from a `codebook.yaml`; a minimal one looks like this:
+
+```yaml
+categories:
+  - name: cooperation
+    definition: Proposes or agrees to a joint plan that benefits both players.
+  - name: threat
+    definition: Warns of a costly action if the other player does not comply.
+```
+
+(To use your own prompt files instead, init with `--labels cooperation,threat --prompts <folder>`, where the folder holds `role.txt`, `context.txt`, `classificationTask.txt`, `constraints.txt` and `format.txt`.)
 
 ```bash
 # 1. Store your provider API key in the OS keychain (hidden prompt)
 cheaptalk-coder keys set claude
 
-# 2. Initialize a study project from a CSV
-cheaptalk-coder init study --csv chat.csv --message-col message --labels cooperation,threat
+# 2. Initialize a study project from a CSV and the codebook
+cheaptalk-coder init study --csv chat.csv --message-col message --from-codebook codebook.yaml
 
 # 3. Scan for personal data and mask hits into data/sendable.csv
 cheaptalk-coder pii study --mask
@@ -165,13 +181,14 @@ cheaptalk-coder export study --run <run_id> --paper-layout results --project-nam
 
 | Command | Purpose |
 |---|---|
-| `cheaptalk-coder init <dir> --csv <file> --message-col <col> (--labels ... \| --from-codebook ... \| --labels-from-paper ...)` | Create a project from a CSV and prompt folder. |
+| `cheaptalk-coder init <dir> --csv <file> --message-col <col> (--from-codebook FILE \| --labels ... \| --labels-from-paper ...) [--prompts DIR]` | Create a project from a CSV and a codebook or prompt folder (`--labels` needs `--prompts`). |
 | `cheaptalk-coder pii <dir> [--mask] [--exclude-row ROW_ID]` | Scan or redact personal data into `data/sendable.csv`. |
 | `cheaptalk-coder keys set <claude\|chatgpt\|gemini>` | Save a provider API key in the OS keychain. |
 | `cheaptalk-coder instructions add <dir> <file>` | Copy `.txt`, `.md`, or `.pdf` instructions into `instructions/`. |
 | `cheaptalk-coder create plan <dir> [--group-col COL] [--model MODEL] [--write-chunks DIR]` | Estimate token budget and chunking plan for inductive category creation without API calls. |
 | `cheaptalk-coder create run <dir> --model <model> [--cap USD] [--yes]` | Run inductive category creation via a provider API. |
-| `cheaptalk-coder codebook write\|validate\|show\|history\|check` | Validate, write, inspect, archive, and rule-check `codebook.yaml` and run outputs. |
+| `cheaptalk-coder codebook write <dir> --from <file>`, `codebook validate <file>`, `codebook show\|history <dir>` | Write (validated and archived), validate, inspect, and list versions of `codebook.yaml`. |
+| `cheaptalk-coder codebook check <dir> --run <run_id>` | Check a run's outputs against the codebook's category rules. |
 | `cheaptalk-coder suggest-effort --model <model> [--difficulty surface\|inductive\|conversational]` | Suggest starting reasoning effort / thinking settings for a model. |
 | `cheaptalk-coder review-prompt <dir> --model <model> [--strategy ...]` | Check project prompts against model-family best practices. |
 | `cheaptalk-coder prompt review <dir> --model <model> [--apply RULE_ID ...]` | Show before/after prompt suggestions and save versioned edits to `prompts_history/`. |
@@ -193,7 +210,7 @@ cheaptalk-coder/
 ├── llmcoder/                        # Core Python package, CLI, and FastAPI workbench
 ├── skills/cheaptalk-coder/          # Guided research coding skill & dated model-guide.md
 ├── .claude-plugin/                  # Claude Code plugin and marketplace manifests
-├── docs/parity.md                   # Parity notes against the paper pipeline (Code/text_llms_new.py)
+├── docs/parity.md                   # Parity notes against the paper's original coding pipeline
 ├── site/                            # Static project landing page & demo preview assets
 ├── tests/                           # Offline unit/parity tests + guarded live tests
 └── pyproject.toml                   # Package metadata and dependencies
