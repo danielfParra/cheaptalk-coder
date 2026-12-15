@@ -6,8 +6,9 @@
 ![Providers](https://img.shields.io/badge/providers-Claude%20%7C%20OpenAI%20%7C%20Gemini-1a4be0)
 ![Workbench](https://img.shields.io/badge/workbench-localhost%20127.0.0.1-155c37)
 ![Agent Skills](https://img.shields.io/badge/agent%20skills-Claude%20Code%20%7C%20Codex%20%7C%20Antigravity-111111)
+![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue)
 
-[Features](#features) · [Workbench](#local-web-workbench-cheaptalk-coder-serve) · [Privacy & Security](#privacy--security-architecture) · [Installation](#installation) · [Quickstart](#quickstart) · [CLI Reference](#cli-reference) · [Development & Testing](#development--offline-testing)
+[Features](#features) · [Workbench](#local-web-workbench-cheaptalk-coder-serve) · [Privacy & Security](#privacy--security-architecture) · [Installation](#installation) · [Quickstart](#quickstart) · [CLI Reference](#cli-reference) · [Development & Testing](#development--offline-testing) · [Citation](#citation) · [License](#license)
 
 ![cheaptalk-coder local workbench preview](site/media/demo-poster.png)
 
@@ -215,3 +216,41 @@ pytest -m "not live"
 ```
 
 For paper-pipeline parity details and model capability notes, see [`docs/parity.md`](docs/parity.md) and [`skills/cheaptalk-coder/references/model-guide.md`](skills/cheaptalk-coder/references/model-guide.md).
+
+---
+
+## Contact
+
+For questions or feedback, please contact:
+
+- **Daniel Parra** — [daniel.parra.carreno@gmail.com](mailto:daniel.parra.carreno@gmail.com)
+
+## License
+
+Copyright (C) 2026 Daniel Parra and Sophia Aristizabal
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+## Citation
+
+[You are ethically obliged to cite specialist software used to create research outputs.](https://peerj.com/articles/cs-86/) Please cite the following paper:
+```bibtex
+@unpublished{parra_aristizabal_2026,
+  author  = {Parra, Daniel and Aristizabal, Sophia},
+  title   = {Coding open-ended responses with large language models: Evidence from three economic experiments},
+  year    = {2026},
+  month   = {5},
+  note    = {Available at SSRN: \url{https://ssrn.com/abstract=6805398}},
+}
+```
