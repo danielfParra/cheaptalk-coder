@@ -38,6 +38,8 @@ from llmcoder.preflight import GuardError, estimate_specs, guard_run
 from llmcoder.prices import PRICES, price_for
 from llmcoder.project import (
     apply_pii_actions,
+    runs_label_keys,
+    sync_label_keys,
     check_prompts_fresh,
     codebook_sha256,
     load_project,
@@ -105,6 +107,22 @@ def _list_instruction_files(project_dir: Path) -> list[str]:
     return sorted(
         p.name for p in inst_dir.iterdir() if p.is_file() and p.suffix.lower() in {".txt", ".md"}
     )
+
+
+def _default_runs(project_dir: Path, avail: list[str]) -> list[str]:
+    """The runs a screen selects when none are chosen: those coded with the project's current labels
+    (runs from before a codebook rename would mix label sets); all runs when none match."""
+    import json as _json
+    current = list(load_project(project_dir).get("label_keys") or [])
+    same = []
+    for rid in avail:
+        try:
+            keys = _json.loads((project_dir / "runs" / rid / "spec.json").read_text(encoding="utf-8")).get("label_keys")
+        except (OSError, ValueError, AttributeError):
+            keys = None
+        if keys is None or list(keys) == current:
+            same.append(rid)
+    return same or avail
 
 
 def _available_run_ids(project_dir: Path, *, require_results: bool = True) -> list[str]:
@@ -443,10 +461,12 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
                     )
             cb = Codebook(categories=cats, overlap=overlap, rules=rules, created_by=created_by)
             write_codebook(project_dir, cb)
+            notice = sync_label_keys(project_dir)
             return _TEMPLATES.TemplateResponse(
                 request,
                 "codebook.html",
-                _codebook_ctx(project_dir, f"Saved codebook v{cb.version} ({len(cb.categories)} categories)."),
+                _codebook_ctx(project_dir, f"Saved codebook v{cb.version} ({len(cb.categories)} categories)."
+                              + (f" {notice}" if notice else "")),
             )
         except (CodebookError, ValueError, yaml.YAMLError) as exc:
             return _TEMPLATES.TemplateResponse(
@@ -643,6 +663,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         from llmcoder.cli import resolve_generation
 
         sync_prompt_version(project_dir)  # a hand edit after a billed run becomes a new version
+        sync_label_keys(project_dir)  # a codebook written since init may have new categories
         cfg = load_project(project_dir)
         ds = load_sendable_dataset(project_dir, cfg)
         check_prompts_fresh(project_dir, cfg, use_existing=bool(form.get("use_existing_prompts")))
@@ -851,7 +872,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
     def _agreement_context(project_dir: Path, selected_runs: list[str], saved_path: str = "", page: int = 1):
         cfg = load_project(project_dir)
         avail = _available_run_ids(project_dir)
-        chosen = [r for r in selected_runs if r in avail] if selected_runs else avail
+        chosen = [r for r in selected_runs if r in avail] if selected_runs else _default_runs(project_dir, avail)
         files: dict[str, Path] = {}
         for rid in chosen:
             for p in sorted((project_dir / "runs" / rid).glob("results_line*_modeuser.csv")):
@@ -861,10 +882,16 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         dis_total = dis_pages = 0
         dis_raters: list[str] = []
         err = ""
+        label_keys: list[str] = []
         if len(files) >= 2:
-            df = agreement_table(files, cfg["label_keys"])
+            try:
+                label_keys = runs_label_keys(project_dir, chosen, cfg)
+            except ValueError as exc:
+                err = str(exc)
+        if len(files) >= 2 and not err:
+            df = agreement_table(files, label_keys)
             msgs = {r.row_id: r.message for r in load_sendable_dataset(project_dir, cfg).rows}
-            dis = disagreements(files, cfg["label_keys"], msgs)
+            dis = disagreements(files, label_keys, msgs)
             dis_total = len(dis)
             dis_pages = max(1, math.ceil(dis_total / DISAGREEMENT_PAGE_SIZE))
             page = min(max(page, 1), dis_pages)
@@ -886,7 +913,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
                         "note": row["note"] or "",
                     }
                 )
-        elif chosen:
+        elif chosen and not err:
             err = "Need at least 2 result CSV files (multiple runs, temperatures, or models) to compute agreement."
         return {
             **_base_ctx(project_dir, "Agreement", "agreement"),
@@ -913,15 +940,20 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         runs = [str(r) for r in form.getlist("runs")]
         cfg = load_project(project_dir)
         avail = _available_run_ids(project_dir)
-        chosen = [r for r in runs if r in avail] or avail
+        chosen = [r for r in runs if r in avail] or _default_runs(project_dir, avail)
         files: dict[str, Path] = {}
         for rid in chosen:
             for p in sorted((project_dir / "runs" / rid).glob("results_line*_modeuser.csv")):
                 files[f"{rid}/{p.name}"] = p
-        df = agreement_table(files, cfg["label_keys"])
+        try:
+            label_keys = runs_label_keys(project_dir, chosen, cfg)
+        except ValueError:  # the page shows the reason; nothing is saved
+            return _TEMPLATES.TemplateResponse(request, "agreement.html", _agreement_context(project_dir, chosen),
+                                              status_code=400)
+        df = agreement_table(files, label_keys)
         messages = {r.row_id: r.message for r in load_sendable_dataset(project_dir, cfg).rows}  # masked only
         out = write_agreement(df, project_dir / "agreement", files=files,
-                              label_keys=cfg["label_keys"], messages=messages)
+                              label_keys=label_keys, messages=messages)
         return _TEMPLATES.TemplateResponse(
             request, "agreement.html", _agreement_context(project_dir, chosen, saved_path=str(out))
         )
@@ -931,14 +963,18 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
     async def screen_review(request: Request, runs: list[str] = Query(default=[])):
         cfg = load_project(project_dir)
         avail = _available_run_ids(project_dir)
-        chosen = [r for r in runs if r in avail] if runs else avail
-        flagged = collect_flagged_rows(project_dir, chosen)
+        chosen = [r for r in runs if r in avail] if runs else _default_runs(project_dir, avail)
+        try:
+            label_keys = runs_label_keys(project_dir, chosen, cfg)
+            flagged = collect_flagged_rows(project_dir, chosen)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         reviewed_count = sum(1 for item in flagged if item.review is not None)
         ctx = {
             **_base_ctx(project_dir, "Review", "review"),
             "available_runs": avail,
             "selected_runs": chosen,
-            "label_keys": list(cfg["label_keys"]),
+            "label_keys": label_keys,
             "flagged": flagged,
             "reviewed_count": reviewed_count,
         }
@@ -948,11 +984,14 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
     async def review_decide(request: Request):
         form = await request.form()
         cfg = load_project(project_dir)
-        label_keys = list(cfg["label_keys"])
         row_id = int(str(form.get("row_id") or "-1"))
         action = str(form.get("action") or "accept")
         note = str(form.get("note") or "")
-        runs = [str(r) for r in form.getlist("runs")] or _available_run_ids(project_dir)
+        runs = [str(r) for r in form.getlist("runs")] or _default_runs(project_dir, _available_run_ids(project_dir))
+        try:
+            label_keys = runs_label_keys(project_dir, runs, cfg)  # the labels the reviewed runs were coded with
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         labels: dict[str, int | float] = {}
         for k in label_keys:
             raw = str(form.get(f"label_{k}") or "0").strip()

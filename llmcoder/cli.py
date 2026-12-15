@@ -30,7 +30,7 @@ from llmcoder.preflight import check_cap_priced, check_pii, guard_run
 from llmcoder.prices import PRICES, cost_notes, price_for, stale_warning
 from llmcoder.project import (apply_pii_actions, check_prompts_fresh, codebook_sha256, init_project, load_project, load_project_dataset,
                               load_project_sections, load_sendable_dataset, record_prompts_codebook, save_project,
-                              scan_project)
+                              runs_label_keys, scan_project, sync_label_keys)
 from llmcoder.prompt import STRATEGY_FOLDERS
 from llmcoder.prompt_versions import (apply_suggestions, current_version, prompt_dir_for_version,
                                       sync_prompt_version,
@@ -197,6 +197,8 @@ def cmd_run(args) -> int:
     if stale := stale_warning():
         print(stale, file=sys.stderr)
     project_dir = Path(args.project_dir).resolve()
+    if notice := sync_label_keys(project_dir):  # a codebook written since init may have new categories
+        print(notice, file=sys.stderr)
     cfg = load_project(project_dir)
     _pii_gate(project_dir, cfg, args.accept_pii)
     temps = args.temp or []
@@ -406,15 +408,19 @@ def cmd_agree(args) -> int:
         if not found:
             raise SystemExit(f"No result files for run {rid}.")
         files.update({f"{rid}/{f.name}": f for f in found})
-    table = agreement_table(files, cfg["label_keys"])
+    try:
+        label_keys = runs_label_keys(project_dir, args.runs, cfg)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    table = agreement_table(files, label_keys)
     messages = {r.row_id: r.message for r in load_sendable_dataset(project_dir, cfg).rows}  # masked text only
-    dis = disagreements(files, cfg["label_keys"], messages)  # once: written to disagreements.csv and counted
+    dis = disagreements(files, label_keys, messages)  # once: written to disagreements.csv and counted
     path = write_agreement(table, project_dir / "agreement", files=files,
-                           label_keys=cfg["label_keys"], messages=messages, dis=dis)
+                           label_keys=label_keys, messages=messages, dis=dis)
     print(table.to_string(index=False))
     counts = dis["category"].value_counts()
     print("Disagreements per category: " + ", ".join(
-        f"{k}: {int(counts.get(k, 0))}" for k in cfg["label_keys"]))
+        f"{k}: {int(counts.get(k, 0))}" for k in label_keys))
     print(f"Saved: {path}")
     return 0
 
@@ -462,6 +468,8 @@ def cmd_codebook_write(args) -> int:
     if args.export_csv:
         export_categories_csv(cb, Path(args.export_csv))
     print(f"Saved codebook v{cb.version} to {out} ({len(cb.categories)} categories, {len(cb.rules)} rules)")
+    if notice := sync_label_keys(Path(args.project_dir).resolve()):
+        print(notice)
     return 0
 
 
@@ -529,7 +537,7 @@ def _creation_context(project_dir: Path, group_col: str | None, cfg: dict | None
     cfg = cfg if cfg is not None else load_project(project_dir)
     dataset = load_sendable_dataset(project_dir, cfg)
     instructions = load_instructions(project_dir)
-    prompts_dir = project_dir / cfg.get("prompts_dir", "prompts")
+    prompts_dir = project_dir / (cfg.get("prompts_dir") or "prompts")  # init without --prompts stores None
     prompt = load_create_prompt(prompts_dir if prompts_dir.is_dir() else None, instructions=instructions)
     group_values = (
         load_column(Path(cfg["csv_path"]), cfg["message_col"], group_col) if group_col else None

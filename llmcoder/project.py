@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 import shutil
 
@@ -166,6 +167,65 @@ def load_project_sections(project_dir: Path, cfg: dict, *, prompts_path: Path | 
     raise FileNotFoundError(
         f"Neither prompts/classificationTask.txt nor codebook.yaml found in {project_dir}."
     )
+
+
+def _task_from_codebook(project_dir: Path, cfg: dict) -> bool:
+    """True when the prompt's task and output format are rendered from codebook.yaml (no
+    classificationTask.txt in the prompts folder), as `load_project_sections` decides."""
+    pdir = Path(project_dir) / (cfg.get("prompts_dir") or "prompts")
+    has_task = pdir.is_dir() and any(p.name.lower() == "classificationtask.txt" for p in pdir.iterdir() if p.is_file())
+    return not has_task and (Path(project_dir) / "codebook.yaml").is_file()
+
+
+def sync_label_keys(project_dir: Path) -> str | None:
+    """Keep project.yaml `label_keys` equal to the codebook's category names.
+
+    `label_keys` are set at init; a codebook written later (`codebook write`, the editor, `create run`) can
+    rename, add or drop categories. When the task is built from the codebook, the labels the model is asked
+    for are the codebook's, so `label_keys` follow them (returns a notice). When the project has its own
+    prompt files, format.txt defines the answer, so nothing changes and a mismatch only returns a warning.
+    Returns None when there is no codebook or the labels already match."""
+    project_dir = Path(project_dir)
+    if not (project_dir / "codebook.yaml").is_file() or not (project_dir / "project.yaml").is_file():
+        return None  # a bare codebook folder (no project to keep in step)
+    cfg = load_project(project_dir)
+    names = [c.name for c in load_codebook(project_dir).categories]
+    old = list(cfg.get("label_keys") or [])
+    if names == old:
+        return None
+    if _task_from_codebook(project_dir, cfg):
+        cfg["label_keys"] = names
+        cfg["label_aliases"] = None  # aliases map the old keys
+        save_project(project_dir, cfg)
+        return (f"Labels updated to match codebook.yaml: {', '.join(names)} "
+                f"(were {', '.join(old) or 'none'}).")
+    if set(names) != set(old):
+        return (f"codebook.yaml has categories {', '.join(names)}, but this project codes the labels "
+                f"{', '.join(old)} from its own prompt files (format.txt). Update the prompt files or the codebook "
+                "so they agree.")
+    return None
+
+
+def runs_label_keys(project_dir: Path, run_ids: list[str], cfg: dict | None = None) -> list[str]:
+    """The labels the selected runs were coded with, from their own spec.json (a codebook edit since then
+    may have renamed categories in project.yaml). Runs whose spec has no label_keys use the project's.
+    Raises ValueError when the selected runs were coded with different labels."""
+    cfg = cfg if cfg is not None else load_project(project_dir)
+    by_keys: dict[tuple, list[str]] = {}
+    for rid in run_ids:
+        keys = None
+        try:
+            d = json.loads((Path(project_dir) / "runs" / rid / "spec.json").read_text(encoding="utf-8"))
+            if isinstance(d, dict) and isinstance(d.get("label_keys"), list):
+                keys = tuple(d["label_keys"])
+        except (OSError, ValueError):
+            pass
+        by_keys.setdefault(keys or tuple(cfg["label_keys"]), []).append(rid)
+    if len(by_keys) > 1:
+        detail = "; ".join(f"{', '.join(rids)} ({', '.join(keys)})" for keys, rids in by_keys.items())
+        raise ValueError(f"The selected runs were coded with different labels: {detail}. Compare runs coded "
+                         "with the same codebook.")
+    return list(next(iter(by_keys))) if by_keys else list(cfg["label_keys"])
 
 
 def codebook_sha256(project_dir: Path) -> str | None:

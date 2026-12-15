@@ -760,6 +760,10 @@ def create_categories(
 
     assert primary_cb is not None
     cb_path = write_codebook(project_dir, primary_cb)
+    from llmcoder.project import sync_label_keys  # project imports codebook; imported here to stay acyclic
+    label_notice = sync_label_keys(project_dir)
+    if label_notice:
+        print(label_notice)
 
     prov_name = generation.spec.provider
     cols_sent = [dataset.message_col] + ([dataset.game_col] if dataset.game_col else [])  # groups: neutral labels

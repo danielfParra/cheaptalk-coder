@@ -143,7 +143,7 @@ categories:
     definition: Warns of a costly action if the other player does not comply.
 ```
 
-(To use your own prompt files instead, init with `--labels cooperation,threat --prompts <folder>`, where the folder holds `role.txt`, `context.txt`, `classificationTask.txt`, `constraints.txt` and `format.txt`.)
+No codebook yet? Init with `--labels` (any starting names), then draft one from your data and experiment instructions with `create plan` and `create run`. The project's labels follow the drafted codebook. To use your own prompt files instead, init with `--labels cooperation,threat --prompts <folder>`, where the folder holds `role.txt`, `context.txt`, `classificationTask.txt`, `constraints.txt` and `format.txt`.
 
 ```bash
 # 1. Store your provider API key in the OS keychain (hidden prompt)

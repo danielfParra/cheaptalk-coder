@@ -16,7 +16,7 @@ import pandas as pd
 from llmcoder.agreement import agreement_table
 from llmcoder.codebook import Codebook, check_rules, load_codebook
 from llmcoder.export import _last_errors
-from llmcoder.project import load_project, load_project_dataset, load_sendable_dataset
+from llmcoder.project import load_project, load_project_dataset, load_sendable_dataset, runs_label_keys
 from llmcoder.results import replace_with_retry
 
 REVIEW_FILE = "review.jsonl"
@@ -227,9 +227,9 @@ def collect_flagged_rows(
     project_dir = Path(project_dir)
     cfg = load_project(project_dir)
     ds = load_sendable_dataset(project_dir, cfg)  # masked text; excluded rows were never coded
-    label_keys = list(cfg["label_keys"])
-    if codebook is None and (project_dir / "codebook.yaml").exists():
-        codebook = load_codebook(project_dir)
+    label_keys = runs_label_keys(project_dir, run_ids, cfg)
+    if codebook is None:
+        codebook = _codebook_matching(project_dir, label_keys)
 
     reviews = load_reviews(project_dir)
     raters, unresolved_errors = _read_run_raters(project_dir, run_ids, label_keys)
@@ -310,6 +310,15 @@ def excel_safe_cell(value):
         return "'" + value
 
 
+def _codebook_matching(project_dir: Path, label_keys: list[str]) -> Codebook | None:
+    """The current codebook, or None when the runs were coded with other category names (a codebook
+    renamed since): its value checks and rules would name labels those runs do not have."""
+    if not (Path(project_dir) / "codebook.yaml").exists():
+        return None
+    cb = load_codebook(project_dir)
+    return cb if [c.name for c in cb.categories] == list(label_keys) else None
+
+
 def export_coded_csv(
     project_dir: Path, run_ids: list[str], out_path: Path, *, apply_reviews: bool = True,
     excel_safe: bool = False,
@@ -321,8 +330,8 @@ def export_coded_csv(
     project_dir = Path(project_dir)
     cfg = load_project(project_dir)
     ds = load_project_dataset(cfg)  # the researcher's export joins the ORIGINAL text back by row_id (spec §5.9.2)
-    label_keys = list(cfg["label_keys"])
-    codebook = load_codebook(project_dir) if (project_dir / "codebook.yaml").exists() else None
+    label_keys = runs_label_keys(project_dir, run_ids, cfg)
+    codebook = _codebook_matching(project_dir, label_keys)
     reviews = load_reviews(project_dir) if apply_reviews else {}
     raters, _ = _read_run_raters(project_dir, run_ids, label_keys)
 
@@ -334,10 +343,11 @@ def export_coded_csv(
         source = "model"
         if apply_reviews and rid in reviews:
             rev = reviews[rid]
-            for k in label_keys:
-                if k in rev.labels:
-                    final[k] = rev.labels[k]
-            source = "review"
+            applied = [k for k in label_keys if k in rev.labels]
+            for k in applied:
+                final[k] = rev.labels[k]
+            if applied:  # a review saved under other (renamed) labels applies to nothing here
+                source = "review"
         rec: dict[str, object] = {k: ("" if final[k] is None else final[k]) for k in label_keys}
         rec["review_source"] = source
         rec["original_message"] = row.message
@@ -475,7 +485,7 @@ def export_replication_package(
                     for p in sorted(rdir.glob("results_line*_modeuser.csv")):
                         files[f"{rid}/{p.name}"] = p
                 if len(files) >= 2:
-                    df = agreement_table(files, cfg["label_keys"])
+                    df = agreement_table(files, runs_label_keys(project_dir, run_ids, cfg))
                     buf = io.StringIO()
                     df.to_csv(buf, index=False)
                     zf.writestr("agreement/agreement.csv", buf.getvalue().encode("utf-8"))
