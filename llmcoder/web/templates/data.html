@@ -69,27 +69,7 @@
   <section class="card" aria-labelledby="preview-heading">
     <h2 id="preview-heading">Sendable data preview</h2>
     <p class="hint">Showing the first {{ preview_rows | length }} of {{ total_rows }} rows from <code>data/sendable.csv</code>. Keep-for-merge columns remain in the original CSV and are joined only locally on export.</p>
-    <div tabindex="0" role="region" aria-labelledby="preview-table-caption" class="table-wrapper">
-      <table>
-        <caption id="preview-table-caption">Messages queued for coding ({{ preview_rows | length }} shown)</caption>
-        <thead>
-          <tr>
-            <th>Row ID</th>
-            {% if cfg.game_col %}<th>{{ cfg.game_col }}</th>{% endif %}
-            <th>{{ cfg.message_col }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for row in preview_rows %}
-          <tr>
-            <th scope="row" class="tabular">{{ row.row_id }}</th>
-            {% if cfg.game_col %}<td data-label="{{ cfg.game_col }}">{{ row.game if row.game is not none else "" }}</td>{% endif %}
-            <td data-label="{{ cfg.message_col }}">{{ row.message }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
+    {% include "_preview_table.html" %}
   </section>
 </div>
 {% endblock %}

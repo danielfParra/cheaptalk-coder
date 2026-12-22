@@ -659,6 +659,7 @@ textarea:focus {
 
 @container (width < 600px) {
   .table-wrapper table,
+  .table-wrapper caption,
   .table-wrapper thead,
   .table-wrapper tbody,
   .table-wrapper tr,

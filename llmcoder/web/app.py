@@ -83,6 +83,7 @@ def _csrf_context(request: Request) -> dict:
 
 
 DISAGREEMENT_PAGE_SIZE = 50
+PREVIEW_ROWS = 50
 _TEMPLATES = Jinja2Templates(directory=str(_WEB_DIR / "templates"), context_processors=[_csrf_context])
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _STATE_CHANGING = {"POST", "PUT", "DELETE", "PATCH"}
@@ -281,7 +282,7 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             **_base_ctx(project_dir, "Project & Data", "data"),
             "cfg": cfg,
             "total_rows": len(ds.rows),
-            "preview_rows": ds.rows[:50],
+            "preview_rows": ds.rows[:PREVIEW_ROWS],
             "instruction_files": _list_instruction_files(project_dir),
             "hits": [],
             "notice": "",
@@ -308,11 +309,9 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
         hits = apply_pii_actions(project_dir, mask=True)
         cfg = load_project(project_dir)
         msg = "Masked personal data in data/sendable.csv only (original CSV unchanged)."
-        return _TEMPLATES.TemplateResponse(
-            request,
-            "_pii_status.html",
-            {"cfg": cfg, "hits": hits, "notice": msg},
-        )
+        ctx = {"cfg": cfg, "hits": hits, "notice": msg, "oob": True,
+               "preview_rows": load_sendable_dataset(project_dir, cfg).rows[:PREVIEW_ROWS]}
+        return _TEMPLATES.TemplateResponse(request, "_pii_masked.html", ctx)
 
     @app.post("/data/pii-accept", response_class=HTMLResponse)
     async def data_pii_accept(request: Request):

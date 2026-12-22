@@ -10,7 +10,7 @@
 
 [Features](#features) · [Workbench](#local-web-workbench-cheaptalk-coder-serve) · [Privacy & Security](#privacy--security-architecture) · [Installation](#installation) · [Quickstart](#quickstart) · [CLI Reference](#cli-reference) · [Development & Testing](#development--offline-testing) · [Citation](#citation) · [License](#license)
 
-![cheaptalk-coder local workbench preview](site/media/demo-poster.png)
+![cheaptalk-coder local workbench preview](https://raw.githubusercontent.com/danielfParra/cheaptalk-coder/main/site/media/demo-poster.png)
 
 > [!NOTE]
 > **Your data goes only to the model providers you choose. We never receive it.**
@@ -20,14 +20,14 @@
 
 ## Features
 
-- **Multi-provider coding catalog (`Claude`, `OpenAI`, `Gemini`)** — Validated model specs for effort levels, thinking modes, temperature legality checks, context budgets, and structured JSON outputs (`--structured`). See [`skills/cheaptalk-coder/references/model-guide.md`](skills/cheaptalk-coder/references/model-guide.md).
+- **Multi-provider coding catalog (`Claude`, `OpenAI`, `Gemini`)** — Validated model specs for effort levels, thinking modes, temperature legality checks, context budgets, and structured JSON outputs (`--structured`). See [`skills/cheaptalk-coder/references/model-guide.md`](https://github.com/danielfParra/cheaptalk-coder/blob/main/skills/cheaptalk-coder/references/model-guide.md).
 - **Local PII guard** — `cheaptalk-coder pii` scans participant messages for emails, phone numbers, and ID-like digit runs. Pass `--mask` or `--exclude-row` to write a sanitized `data/sendable.csv` while keeping your original CSV untouched; unreviewed PII blocks `run` via a pre-run gate.
 - **Versioned `codebook.yaml` & inductive category creation** — Validate and version codebooks (`codebook write`, `codebook validate`, `codebook history`), enforce logical category rules (`codebook check`), and draft categories from `.txt`, `.md`, or `.pdf` experiment instructions via full-dataset chunking (`create plan` / `create run`) with zero silent sampling.
 - **Cost transparency & 50% Batch API mode** — Prints token and dollar estimates up front, enforces hard USD spending caps (`--cap`), models provider prompt-caching pricing, and supports asynchronous batch submission and collection (`--batch`, `collect`, `--abandon`).
 - **Reproducible pilot-first workflow** — Draw deterministic stratified samples (`--sample`, `--seed`, `--stratify`, `--stratify-length`), code remaining rows after a pilot (`--exclude-run`), track versioned prompt edits (`prompts_history/vK/`, `--prompt-version`), and freeze content-hashed run IDs, `spec.json`, `manifest.json`, and `raw_responses.jsonl`.
 - **Safe reruns** — A hand edit to `prompts/` after a run becomes a new prompt version, so `--prompt-version N` always gives back the text that was billed. Retired models are refused from their shutdown date, so a run is never silently answered by a different model.
 - **Inter-rater agreement & human review** — Compute nominal Krippendorff's alpha across runs or models (`agree`), export `disagreements.csv`, and inspect flagged rows side by side in the local workbench with human overrides logged to `review.jsonl`.
-- **Selective replication exports & paper-pipeline parity** — Export paper-layout CSVs (`export --paper-layout ... --paper`) with `.llmcoder_export.json` provenance protection, build selective replication ZIP bundles from the workbench (omitting participant messages unless explicitly opted in), and maintain documented parity with the paper's original coding pipeline ([`docs/parity.md`](docs/parity.md)).
+- **Selective replication exports & paper-pipeline parity** — Export paper-layout CSVs (`export --paper-layout ... --paper`) with `.llmcoder_export.json` provenance protection, build selective replication ZIP bundles from the workbench (omitting participant messages unless explicitly opted in), and maintain documented parity with the paper's original coding pipeline ([`docs/parity.md`](https://github.com/danielfParra/cheaptalk-coder/blob/main/docs/parity.md)).
 
 ---
 
@@ -232,7 +232,7 @@ Run the offline test suite (makes **zero** provider API calls and spends **zero*
 pytest -m "not live"
 ```
 
-For paper-pipeline parity details and model capability notes, see [`docs/parity.md`](docs/parity.md) and [`skills/cheaptalk-coder/references/model-guide.md`](skills/cheaptalk-coder/references/model-guide.md).
+For paper-pipeline parity details and model capability notes, see [`docs/parity.md`](https://github.com/danielfParra/cheaptalk-coder/blob/main/docs/parity.md) and [`skills/cheaptalk-coder/references/model-guide.md`](https://github.com/danielfParra/cheaptalk-coder/blob/main/skills/cheaptalk-coder/references/model-guide.md).
 
 ---
 

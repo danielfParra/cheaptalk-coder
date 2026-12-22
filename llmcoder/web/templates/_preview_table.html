@@ -1,0 +1,21 @@
+<div id="preview-table"{% if oob %} hx-swap-oob="true"{% endif %} tabindex="0" role="region" aria-labelledby="preview-table-caption" class="table-wrapper">
+  <table>
+    <caption id="preview-table-caption">Messages queued for coding ({{ preview_rows | length }} shown)</caption>
+    <thead>
+      <tr>
+        <th>Row ID</th>
+        {% if cfg.game_col %}<th>{{ cfg.game_col }}</th>{% endif %}
+        <th>{{ cfg.message_col }}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in preview_rows %}
+      <tr>
+        <th scope="row" class="tabular">{{ row.row_id }}</th>
+        {% if cfg.game_col %}<td data-label="{{ cfg.game_col }}">{{ row.game if row.game is not none else "" }}</td>{% endif %}
+        <td data-label="{{ cfg.message_col }}">{{ row.message }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>

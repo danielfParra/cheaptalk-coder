@@ -468,3 +468,24 @@ def test_coded_csv_download_excel_safe_checkbox(web_project, monkeypatch):
     assert seen["excel_safe"] is True
     client.post("/export/coded-csv", data={"runs": ["run_a"]})
     assert seen["excel_safe"] is False
+
+
+def test_masking_also_refreshes_the_preview_table(web_project):
+    client = web_client(web_project)
+    page = client.get("/").text
+    assert 'id="preview-table"' in page and "a@b.com" in page and "hx-swap-oob" not in page
+    client.post("/data/pii-scan")
+    masked = client.post("/data/pii-mask").text
+    panel, _, preview = masked.partition('id="preview-table"')
+    assert 'id="pii-panel"' in panel
+    assert preview.split(">", 1)[0].count('hx-swap-oob="true"') == 1  # htmx replaces the table already on the page
+    assert "[REDACTED_EMAIL]" in preview and "a@b.com" not in masked
+    assert "propuesta 50/50" in preview
+
+
+def test_narrow_tables_stack_the_caption_too(web_project):
+    css = web_client(web_project).get("/static/app.css").text
+    narrow = css.split("@container (width < 600px)", 1)[1]
+    selectors = narrow.split("{", 2)[1]
+    assert "display: block" in narrow.split("{", 2)[2].split("}", 1)[0]
+    assert ".table-wrapper caption" in selectors  # otherwise the caption shrinks to the width of its longest word
