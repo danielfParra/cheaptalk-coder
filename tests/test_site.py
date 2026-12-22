@@ -90,7 +90,7 @@ def test_placeholders_and_install_paths():
     assert "{{" not in text  # every placeholder is filled
     assert "/plugin marketplace add https://github.com/danielfParra/cheaptalk-coder.git" in text
     assert "/plugin install cheaptalk-coder@cheaptalk-coder" in text
-    assert 'pip install "git+https://github.com/danielfParra/cheaptalk-coder.git"' in text
+    assert "pip install cheaptalk-coder\n" in text and "git+https" not in text  # on PyPI since 0.1.0
     assert "pip install -e ./cheaptalk-coder" not in text  # there is no local checkout on a fresh machine
     assert set(re.findall(r"https://github\.com/[^\s\"<)]+", text)) <= {
         "https://github.com/danielfParra/cheaptalk-coder.git", "https://github.com/danielfParra/cheaptalk-coder/releases/download/v0.1.0/cheaptalk-coder-walkthrough.mp4"}

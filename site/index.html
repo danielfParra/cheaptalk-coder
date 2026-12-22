@@ -651,7 +651,7 @@
 /plugin install cheaptalk-coder@cheaptalk-coder
 
 # 2. In your terminal: install the Python package it drives
-pip install "git+https://github.com/danielfParra/cheaptalk-coder.git"
+pip install cheaptalk-coder
 
 # 3. Start the skill: type /cheaptalk-coder:cheaptalk-coder  (or say "use cheaptalk-coder")</code></pre>
                 <p class="install-note">Requires Python 3.11+ and Claude Code. No clone needed.</p>
@@ -712,7 +712,7 @@ Copy-Item -Recurse ./cheaptalk-coder/skills/cheaptalk-coder "$HOME\.agents\skill
                 <button class="copy-link" type="button" data-copy-target="cmd-pip">Copy command</button>
               </div>
               <div class="ui-term__screen">
-                <pre><code id="cmd-pip">pip install "git+https://github.com/danielfParra/cheaptalk-coder.git"
+                <pre><code id="cmd-pip">pip install cheaptalk-coder
 cheaptalk-coder init study --csv chat.csv --message-col message --labels cooperation,threat
 cheaptalk-coder pii study --mask
 cheaptalk-coder serve study --port 8765</code></pre>
@@ -746,7 +746,7 @@ cheaptalk-coder serve study --port 8765</code></pre>
             <div class="ui-term__screen">
               <pre><code id="cmd-beginner">Help me set up cheaptalk-coder, a tool that codes research text with AI models.
 
-1. Create a Python virtual environment in this folder and install cheaptalk-coder into it from https://github.com/danielfParra/cheaptalk-coder.git (pip install "git+https://github.com/danielfParra/cheaptalk-coder.git"). Also clone the repository so you can install the dev extras and run its tests.
+1. Create a Python virtual environment in this folder and install cheaptalk-coder into it from PyPI (pip install cheaptalk-coder). Also clone https://github.com/danielfParra/cheaptalk-coder.git so you can install the dev extras and run its tests.
 2. Run the offline tests only (pytest -m "not live"). They never call an AI provider. Tell me the result.
 3. Start the cheaptalk-coder skill and guide me through my first project step by step: my CSV, the codebook, a personal-data check, and a small pilot with a cost estimate shown before anything is spent.
 

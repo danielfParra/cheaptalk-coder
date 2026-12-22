@@ -68,12 +68,12 @@ The server binds strictly to `127.0.0.1`, loads zero remote CDNs, and enforces o
 
 ## Installation
 
-**Requirements:** Python `3.11+` on Windows (PowerShell), macOS, or Linux. Add the `[pdf]` extra if you want to ingest `.pdf` experiment instructions (`pip install "cheaptalk-coder[pdf] @ git+https://github.com/danielfParra/cheaptalk-coder.git"`, or `pip install -e ".[pdf]"` from a local clone).
+**Requirements:** Python `3.11+` on Windows (PowerShell), macOS, or Linux. Add the `[pdf]` extra if you want to ingest `.pdf` experiment instructions (`pip install "cheaptalk-coder[pdf]"`, or `pip install -e ".[pdf]"` from a local clone).
 
 ### Python CLI (direct workflow)
 
 ```bash
-pip install "git+https://github.com/danielfParra/cheaptalk-coder.git"
+pip install cheaptalk-coder
 ```
 
 ### Claude Code
@@ -84,7 +84,7 @@ pip install "git+https://github.com/danielfParra/cheaptalk-coder.git"
 /plugin install cheaptalk-coder@cheaptalk-coder
 
 # 2. In your terminal: install the Python package it drives
-pip install "git+https://github.com/danielfParra/cheaptalk-coder.git"
+pip install cheaptalk-coder
 
 # 3. Start the skill: type /cheaptalk-coder:cheaptalk-coder (or say "use cheaptalk-coder")
 ```
