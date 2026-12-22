@@ -658,12 +658,17 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             raise ValueError(f"{label} must be at least {minimum}.")
         return val
 
-    def _build_run_specs_from_form(form) -> tuple[list[RunSpec], bool, int | None, list[str] | None]:
-        """Specs, batch flag, expected output tokens, and the subset flags (for the README reproduce command)."""
+    def _build_run_specs_from_form(form, notices: list[str]) -> tuple[list[RunSpec], bool, int | None, list[str] | None]:
+        """Specs, batch flag, expected output tokens, and the subset flags (for the README reproduce command).
+
+        The prompt-version and label notices are added to `notices` as they happen: the change is already saved,
+        so they must reach the page even when a later step raises."""
         from llmcoder.cli import resolve_generation
 
-        sync_prompt_version(project_dir)  # a hand edit after a billed run becomes a new version
-        sync_label_keys(project_dir)  # a codebook written since init may have new categories
+        if notice := sync_prompt_version(project_dir):  # a hand edit after a billed run becomes a new version
+            notices.append(notice)
+        if notice := sync_label_keys(project_dir):  # a codebook written since init may have new categories
+            notices.append(notice)
         cfg = load_project(project_dir)
         ds = load_sendable_dataset(project_dir, cfg)
         check_prompts_fresh(project_dir, cfg, use_existing=bool(form.get("use_existing_prompts")))
@@ -805,25 +810,28 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
     @app.post("/runs/estimate", response_class=HTMLResponse)
     async def runs_estimate(request: Request):
         form = await request.form()
+        notices: list[str] = []
         try:
-            specs, batch, expected_out, _ = _build_run_specs_from_form(form)
+            specs, batch, expected_out, _ = _build_run_specs_from_form(form, notices)
             pf = estimate_specs(specs, batch=batch, cap=specs[0].cost_cap_usd, expected_output_tokens=expected_out)
             return _TEMPLATES.TemplateResponse(
                 request, "_estimate.html", {"est": _estimate_ctx(pf, specs), "started_msg": "", "error": "",
-                 "panel": data_panel(project_dir, specs, batch=batch)}
+                 "notices": notices, "panel": data_panel(project_dir, specs, batch=batch)}
             )
         except (SystemExit, ValueError, FileNotFoundError, KeyError) as exc:
             return _TEMPLATES.TemplateResponse(
-                request, "_estimate.html", {"est": None, "started_msg": "", "error": str(exc)[:300]}, status_code=400
+                request, "_estimate.html", {"est": None, "started_msg": "", "error": str(exc)[:300], "notices": notices},
+                status_code=400
             )
 
     @app.post("/runs/start", response_class=HTMLResponse)
     async def runs_start(request: Request):
         form = await request.form()
         key = None
+        notices: list[str] = []
         try:
             cfg = load_project(project_dir)
-            specs, batch, expected_out, sub_args = _build_run_specs_from_form(form)
+            specs, batch, expected_out, sub_args = _build_run_specs_from_form(form, notices)
             # the same guards as `cheaptalk-coder run`: PII gate, cap, estimate vs cap, maximum + confirm,
             # duplicate-submit and run lock. Nothing is written or sent before they pass.
             guard_run(project_dir, cfg, specs, batch=batch, cap=specs[0].cost_cap_usd,
@@ -859,12 +867,14 @@ def create_app(project_dir: Path, *, port: int = 8765) -> FastAPI:
             return _TEMPLATES.TemplateResponse(
                 request,
                 "_estimate.html",
-                {"est": None, "started_msg": "Started: " + ", ".join(started), "error": "", "panel": panel},
+                {"est": None, "started_msg": "Started: " + ", ".join(started), "error": "", "notices": notices,
+                 "panel": panel},
             )
         except (Exception, SystemExit) as exc:  # shown to the user: never raw (an SDK error may echo a key or request)
             return _TEMPLATES.TemplateResponse(
                 request, "_estimate.html",
-                {"est": None, "started_msg": "", "error": redact(str(exc) or type(exc).__name__, key)[:300]},
+                {"est": None, "started_msg": "", "error": redact(str(exc) or type(exc).__name__, key)[:300],
+                 "notices": notices},
                 status_code=400,
             )
 

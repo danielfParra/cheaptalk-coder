@@ -154,9 +154,9 @@ def test_paper_results_table_and_web_runs_display(tmp_path):
 
 
 def test_guidance_freshness_effort_prompt_review_and_decisions(tmp_path, monkeypatch, capsys):
-    assert model_guide_stale_warning(on="2026-11-26") is None
+    assert model_guide_stale_warning(on="2026-12-21") is None
     assert "older" not in (model_guide_stale_warning(on="2027-01-15") or "")
-    assert "last verified on 2026-11-26" in (model_guide_stale_warning(on="2027-01-15") or "")
+    assert "last verified on 2026-12-21" in (model_guide_stale_warning(on="2027-01-21") or "")
 
     # Suggest effort produces valid configs across all 3 providers & never xhigh/max
     for model in (

@@ -371,6 +371,22 @@ def _start_ready(monkeypatch, project):
     return started
 
 
+def test_web_run_page_shows_label_and_prompt_version_notices(web_project, monkeypatch):
+    from llmcoder.web import app as webapp
+    _start_ready(monkeypatch, web_project)
+    data = {"model": "claude-haiku-5-5", "strategy": "few-shot", "runs_count": "1"}
+    for route in ("/runs/estimate", "/runs/start"):
+        for extra, status in (({}, 200), ({"max_tokens": "10"}, 400)):  # an error after the sync keeps the notices
+            monkeypatch.setattr(webapp, "sync_prompt_version", lambda _p: "PROMPT <v2>")
+            monkeypatch.setattr(webapp, "sync_label_keys", lambda _p: "LABELS changed")
+            r = web_client(web_project).post(route, data={**data, **extra})
+            assert r.status_code == status, r.text
+            assert "PROMPT &lt;v2&gt;" in r.text and "LABELS changed" in r.text and r.text.count("alert--warn") == 2
+    monkeypatch.setattr(webapp, "sync_prompt_version", lambda _p: None)
+    monkeypatch.setattr(webapp, "sync_label_keys", lambda _p: None)
+    assert "alert--warn" not in web_client(web_project).post("/runs/estimate", data=data).text
+
+
 def _pilot(web_project, rows):
     """A finished pilot run that coded only `rows` of the 3-row project."""
     from llmcoder.project import load_sendable_dataset

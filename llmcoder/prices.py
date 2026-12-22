@@ -43,6 +43,8 @@ def stale_warning(on=None) -> str | None:
 PRICES: dict[str, tuple[float, float]] = {
     # Claude
     "claude-haiku-5-5": (0.10, 0.50),  # prompts up to 100K tokens (see LONG_PROMPT)
+    "claude-sonnet-5-6": (2.0, 10.0),  # 5.6 models: Anthropic pricing page, checked 2026-12-21
+    "claude-opus-5-6": (4.0, 20.0),
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-opus-5-5": (4.0, 20.0),
     "claude-fable-5-2": (8.0, 40.0),
@@ -51,6 +53,7 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-sonnet-4-6": (3.0, 15.0),
     "claude-haiku-4-5-20251001": (1.0, 5.0),
     # OpenAI
+    "gpt-6.3-astra": (8.0, 40.0),  # checked 2026-12-21
     "gpt-6.2-astra": (8.0, 40.0),
     "gpt-6.2-sol": (2.0, 10.0),
     "gpt-6.1-sol": (2.0, 10.0),
@@ -66,6 +69,7 @@ PRICES: dict[str, tuple[float, float]] = {
     "gpt-5.4-mini": (0.75, 4.50),
     "gpt-5.2": (1.75, 14.0),
     # Gemini
+    "gemini-helium": (1.50, 7.50),  # checked 2026-12-21
     "gemini-4-neon": (3.0, 15.0),
     "gemini-4-hydrogen": (1.50, 7.50),
     "gemini-4-carbon": (2.0, 10.0),  # until 2026-11-30; see PRICE_CHANGES
@@ -93,6 +97,7 @@ PRICE_CHANGES: dict[str, list[tuple[str, tuple[float, float]]]] = {
 # creation chunks can reach them, because they are sized from the model's context window.
 LONG_PROMPT: dict[str, tuple[int, tuple[float, float]]] = {
     "claude-haiku-5-5": (100_000, (0.50, 2.50)),
+    "gpt-6.3-astra": (272_000, (16.0, 60.0)),
     "gpt-6.2-astra": (272_000, (16.0, 60.0)), "gpt-6.2-sol": (272_000, (4.0, 15.0)),
     "gpt-6.1-sol": (272_000, (4.0, 15.0)), "gpt-6.1-terra": (272_000, (2.0, 7.5)),
     "gpt-6-astra": (272_000, (20.0, 75.0)), "gpt-6-sol": (272_000, (4.0, 15.0)),
@@ -127,6 +132,7 @@ def price_for(model: str, on=None, input_tokens: float = 0, prices: dict | None 
 # (`catalog.request_payload`); online sets none (5 minutes). The 50% batch discount applies to every token,
 # cache reads and writes included (the source states the discounts stack).
 CLAUDE_CACHE_READ = {"claude-haiku-5-5": 0.10, "claude-sonnet-5-5": 0.05, "claude-opus-5-5": 0.05,
+                     "claude-sonnet-5-6": 0.05, "claude-opus-5-6": 0.05,
                      "claude-fable-5-2": 0.025, "claude-fable-5-1": 0.025}
 CLAUDE_CACHE_READ_DEFAULT = 0.10  # every other Claude model in the catalog
 CLAUDE_WRITE_5M, CLAUDE_WRITE_1H = 1.25, 2.0
@@ -134,7 +140,7 @@ CLAUDE_WRITE_5M, CLAUDE_WRITE_1H = 1.25, 2.0
 # OpenAI: the "Cached input" column of developers.openai.com/api/docs/pricing (checked 2026-12-14). The Batch
 # table there lists cached input at half the standard cached price, so the 50% batch discount stacks.
 OPENAI_CACHED: dict[str, float] = {
-    "gpt-6.2-astra": 0.40, "gpt-6.2-sol": 0.10, "gpt-6.1-sol": 0.10, "gpt-6.1-terra": 0.05,
+    "gpt-6.3-astra": 0.40, "gpt-6.2-astra": 0.40, "gpt-6.2-sol": 0.10, "gpt-6.1-sol": 0.10, "gpt-6.1-terra": 0.05,
     "gpt-6-astra": 1.0, "gpt-6-sol": 0.20, "gpt-6-luna": 0.01,
     "gpt-5.6-sol": 0.50, "gpt-5.6-terra": 0.20, "gpt-5.6-luna": 0.02,
     "gpt-5.5": 0.50, "gpt-5.4": 0.25, "gpt-5.4-mini": 0.075, "gpt-5.2": 0.175,
@@ -144,7 +150,7 @@ OPENAI_CACHED: dict[str, float] = {
 # pricing (checked 2026-12-14). Gemini 4 models: 0.05x (e.g. neon $0.15 on $3.00; carbon $0.10, then $0.20 from
 # 2026-12-01, follows the dated input price). Earlier models: 0.10x. Batch prices there halve the cached
 # price too, so the 50% batch discount stacks. Cache storage fees (explicit caches) are not modelled.
-GEMINI_CACHE_READ = {"gemini-4-neon": 0.05, "gemini-4-hydrogen": 0.05, "gemini-4-carbon": 0.05,
+GEMINI_CACHE_READ = {"gemini-helium": 0.05, "gemini-4-neon": 0.05, "gemini-4-hydrogen": 0.05, "gemini-4-carbon": 0.05,
                      "gemini-4-argon": 0.05}
 GEMINI_CACHE_READ_DEFAULT = 0.10
 # Not modelled yet (announced on the pricing page, checked 2026-12-14): from 2027-01-12 cache writes on all

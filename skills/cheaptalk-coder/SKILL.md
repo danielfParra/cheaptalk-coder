@@ -31,7 +31,7 @@ Set `CHEAPTALK_CODER_SKILL=1` in the environment of every `cheaptalk-coder` comm
 1. **Local environment only:** Detect cloud agent sandboxes (`CLAUDE_CODE_REMOTE`, remote web sessions). If running in a cloud environment, stop immediately with a clear explanation: participant CSVs and OS keychain credentials stay on the researcher's machine.
 2. **Verify engine & Python:** Confirm Python `>= 3.11` and `cheaptalk-coder --help`.
 3. **Check credentials safely:** Verify API keys are stored in the OS keychain (`cheaptalk-coder keys set claude|chatgpt|gemini`). Never print, echo, log, or write keys into project files.
-4. **Verify model guide freshness:** Read `references/model-guide.md` (`last_verified: 2026-11-26`). If more than 30 days old or a model is missing, re-read the official provider docs listed in `references/model-guide.md` before recommending settings (`cheaptalk-coder suggest-effort` and `cheaptalk-coder review-prompt` only print a warning when the guide is older than 30 days; they do not re-read the docs, you do).
+4. **Verify model guide freshness:** Read `references/model-guide.md` (`last_verified: 2026-12-21`). If more than 30 days old or a model is missing, re-read the official provider docs listed in `references/model-guide.md` before recommending settings (`cheaptalk-coder suggest-effort` and `cheaptalk-coder review-prompt` only print a warning when the guide is older than 30 days; they do not re-read the docs, you do).
 
 ## Hard Rules
 

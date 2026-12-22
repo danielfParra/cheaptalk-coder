@@ -141,6 +141,14 @@
     syncAria(el, false);
   }, true);
 
+  // htmx drops 4xx responses by default; on the run form the 400 body is the error message to show.
+  document.addEventListener("htmx:beforeSwap", (e) => {
+    if (e.detail.target?.id === "run-feedback" && e.detail.xhr.status === 400) {
+      e.detail.shouldSwap = true;
+      e.detail.isError = false;
+    }
+  });
+
   document.addEventListener("htmx:afterSwap", (e) => {
     initValidation(e.detail?.elt || document);
   });

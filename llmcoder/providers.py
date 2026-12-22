@@ -97,6 +97,10 @@ def claude_completion(r) -> Completion:
         raise FatalError(LIMIT_MSG)
     if r.stop_reason == "refusal":
         raise FatalError("The model refused to answer.")
+    if r.stop_reason == "schema_enforcement_failed":  # models after 5.5: HTTP 200 with cut or missing JSON
+        raise FatalError("The answer did not match the --structured schema, so it was discarded. "
+                         "Run again to retry this row; if it keeps failing, check that the prompt and the "
+                         "labels ask for the same keys.")
     u = r.usage
     cached, written = u.cache_read_input_tokens or 0, u.cache_creation_input_tokens or 0
     total = (u.input_tokens or 0) + cached + written

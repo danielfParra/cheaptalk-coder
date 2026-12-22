@@ -71,7 +71,8 @@ def test_unknown_style_rejected():
 
 NEW_IDS = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
            "gpt-5.5", "claude-fable-5-2", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon",
-           "gemini-3.6-flash", "gemini-3.1-flash-lite"]
+           "gemini-3.6-flash", "gemini-3.1-flash-lite", "claude-opus-5-6", "claude-sonnet-5-6",
+           "gpt-6.3-astra", "gemini-helium"]
 
 
 def test_new_models_present():
@@ -98,11 +99,25 @@ def test_gemini4_xhigh_ok_minimal_rejected():
     assert catalog.MODELS["gemini-4-neon"].default_effort == "high"
 
 
+def test_gpt_6_3_astra_and_gemini_helium():
+    for effort in ("none", "max"):  # Chat Completions may reject max on 6.3 Astra
+        with pytest.raises(ValueError):
+            GenerationConfig("gpt-6.3-astra", effort).validate()
+    GenerationConfig("gpt-6.3-astra", "xhigh").validate()
+    for effort in ("minimal", "xhigh"):
+        GenerationConfig("gemini-helium", effort).validate()
+    assert catalog.MODELS["gemini-helium"].default_effort == "high"
+    assert prices.usage_cost("gpt-6.3-astra", 1000, 1000, 0, 100) == pytest.approx((1000 * 0.40 + 100 * 40) / 1e6)
+    assert prices.price_for("gpt-6.3-astra", input_tokens=272_001) == (16.0, 60.0)
+    assert prices.usage_cost("gemini-helium", 1000, 1000, 0, 100, batch=True) == pytest.approx(
+        (1000 * 0.075 + 100 * 7.5) / 1e6 / 2)
+
+
 def test_structured_and_token_defaults():
     for m, spec in catalog.MODELS.items():
-        if m.startswith("gemini-4-"):
+        if m.startswith("gemini-4-") or m == "gemini-helium":
             assert (spec.structured_output, spec.default_max_tokens, spec.max_tokens) == ("recommended", 32768, 65536), m
-        elif m.startswith("gpt-6.2-"):
+        elif m.startswith(("gpt-6.2-", "gpt-6.3-")):
             assert spec.structured_output == "recommended", m
         else:
             assert spec.structured_output == "optional" and spec.default_max_tokens == 8192, m
@@ -124,7 +139,7 @@ def test_structured_schema_shapes():
                                       "json_schema": {"name": "labels", "schema": SCHEMA, "strict": True}}
     gem = request_payload(GenerationConfig("gemini-4-neon", "low"), "P", "U", structured_schema=SCHEMA)
     assert gem["config"]["response_mime_type"] == "application/json"
-    assert gem["config"]["response_schema"] == SCHEMA
+    assert gem["config"]["response_json_schema"] == SCHEMA and "response_schema" not in gem["config"]
     plain = request_payload(GenerationConfig("gpt-6.2-sol", "low"), "P", "U")
     assert "response_format" not in plain
 
@@ -193,6 +208,21 @@ def test_haiku_disabled_accepted_at_low_medium_high(effort):
 def test_opus_and_sonnet_5_5_reject_disabled(model):
     with pytest.raises(ValueError, match="Unsupported thinking mode"):
         GenerationConfig(model, "low", "disabled").validate()
+
+
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6"])
+def test_5_6_models_take_only_adaptive_thinking(model):
+    for mode in ("disabled", "between_tools"):
+        with pytest.raises(ValueError, match="Unsupported thinking mode"):
+            GenerationConfig(model, "low", mode).validate()
+    with pytest.raises(ValueError, match="Temperature"):
+        GenerationConfig(model, "low", "adaptive").validate(0)
+    for effort in catalog.EFFORTS:
+        GenerationConfig(model, effort, "adaptive").validate()
+    assert catalog.MODELS[model].default_effort == "medium"
+    same_price = model.replace("5-6", "5-5")
+    assert prices.PRICES[model] == prices.PRICES[same_price]
+    assert prices.CLAUDE_CACHE_READ[model] == prices.CLAUDE_CACHE_READ[same_price] == 0.05
 
 
 def test_retired_model_is_refused_from_its_shutdown_date(monkeypatch):

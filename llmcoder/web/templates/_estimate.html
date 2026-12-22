@@ -1,3 +1,6 @@
+{% for notice in notices or [] %}
+  <div class="alert alert--warn">{{ notice }}</div>
+{% endfor %}
 {% if error %}
   <div class="alert alert--danger">{{ error }}</div>
 {% elif started_msg %}

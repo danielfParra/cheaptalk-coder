@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace as NS
 
 import pytest
@@ -66,6 +67,33 @@ def test_refusal_is_fatal():
     sleeps = []
     with pytest.raises(FatalError, match="refus"):
         with_retry(lambda: fake.complete({}), sleep=sleeps.append)
+    assert sleeps == []
+
+
+def test_schema_enforcement_failed_is_fatal_through_the_sdk():
+    """The pinned SDK predates this stop reason; the cut JSON must not be coded."""
+    import anthropic
+    import httpx
+
+    events = [
+        ("message_start", {"message": {"id": "m", "type": "message", "role": "assistant", "content": [],
+                           "model": "claude-opus-5-6", "stop_reason": None, "stop_sequence": None,
+                           "usage": {"input_tokens": 1, "output_tokens": 0}}}),
+        ("content_block_start", {"index": 0, "content_block": {"type": "text", "text": ""}}),
+        ("content_block_delta", {"index": 0, "delta": {"type": "text_delta", "text": '{"a": 1}'}}),
+        ("content_block_stop", {"index": 0}),
+        ("message_delta", {"delta": {"stop_reason": "schema_enforcement_failed", "stop_sequence": None},
+                           "usage": {"output_tokens": 5}}),
+        ("message_stop", {}),
+    ]
+    body = "".join(f"event: {k}\ndata: {json.dumps({'type': k, **v})}\n\n" for k, v in events)
+    transport = httpx.MockTransport(
+        lambda _r: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body.encode()))
+    client = anthropic.Anthropic(api_key="x", http_client=httpx.Client(transport=transport))
+    params = {"model": "claude-opus-5-6", "max_tokens": 300, "messages": [{"role": "user", "content": "U"}]}
+    sleeps = []
+    with pytest.raises(FatalError, match="did not match the --structured schema"):
+        with_retry(lambda: ClaudeProvider(client).complete(params), sleep=sleeps.append)
     assert sleeps == []
 
 

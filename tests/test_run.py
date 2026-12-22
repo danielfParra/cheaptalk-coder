@@ -235,8 +235,46 @@ def test_structured_schema_sent(tmp_path):
     fake = FakeProvider([ok(GOOD)])
     run_online(spec, fake)
     fmt = fake.calls[0]["output_config"]["format"]["schema"]
-    assert fmt == {"type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}},
-                   "required": ["a", "b"], "additionalProperties": False}
+    assert fmt == {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
+                   "required": ["a", "b"], "additionalProperties": False}  # number: 0.5 is a valid label
+
+
+COT = replace(SECTIONS, zero_shot_cot="{'a': 0, 'b': 0, 'reason': '<why>'}", few_shot_cot="Think step by step.")
+
+
+def test_structured_reason_only_when_the_prompt_asks(tmp_path):
+    spec = replace(make_spec(tmp_path, structured=True), sections=COT, strategy="zero-shot-cot")
+    asked = run_mod._structured_schema(spec)
+    assert list(asked["properties"]) == asked["required"] == ["a", "b", "reason"]
+    assert asked["properties"]["reason"] == {"type": "string"}
+    # the paper's own typo ('reason: ') still counts; a CoT prompt without the key does not
+    typo = replace(COT, zero_shot_cot="{'a': 0, 'reason: '<why>'}")
+    assert "reason" in run_mod._structured_schema(replace(spec, sections=typo))["properties"]
+    assert "reason" not in run_mod._structured_schema(replace(spec, strategy="few-shot-cot"))["properties"]
+    assert "reason" not in run_mod._structured_schema(replace(spec, strategy="zero-shot"))["properties"]
+
+
+@pytest.mark.parametrize("labels,aliases", [(["a", "Reason"], None), (["a", "reason1"], None),
+                                            (["a", "b"], {"reason": "b"})])
+def test_structured_reason_never_overwrites_a_label(tmp_path, labels, aliases):
+    spec = replace(make_spec(tmp_path, structured=True), sections=COT, strategy="zero-shot-cot",
+                   label_keys=labels, label_aliases=aliases)
+    assert list(run_mod._structured_schema(spec)["properties"]) == labels
+
+
+def test_structured_half_and_reason_reach_the_csv(tmp_path):
+    spec = replace(make_spec(tmp_path, n=1, structured=True, temps=(0,)), sections=COT, strategy="zero-shot-cot")
+    run_online(spec, FakeProvider([ok('{"a": 0.5, "b": 1.0, "reason": "unclear"}')]))
+    df = csv_rows(spec, "results_line_tempdefault_modeuser.csv")
+    assert float(df.a[0]) == 0.5 and float(df.b[0]) == 1 and "reason" not in df.columns
+    assert "unclear" in (run_dir(spec) / "raw_responses.jsonl").read_text(encoding="utf-8")
+
+
+def test_schema_version_changes_only_structured_run_ids(tmp_path, monkeypatch):
+    plain, structured = make_spec(tmp_path), make_spec(tmp_path, structured=True)
+    before = run_id(plain), run_id(structured)
+    monkeypatch.setattr(run_mod, "STRUCTURED_SCHEMA_VERSION", 99)
+    assert run_id(plain) == before[0] and run_id(structured) != before[1]
 
 
 def test_run_id_deterministic_and_sensitive(tmp_path):

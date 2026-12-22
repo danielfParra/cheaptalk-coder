@@ -11,7 +11,7 @@ from llmcoder.codebook import Codebook
 from llmcoder.prices import PRICES_MAX_AGE_DAYS, _as_date, today
 from llmcoder.results import replace_with_retry
 
-MODEL_GUIDE_DATE = "2026-11-26"
+MODEL_GUIDE_DATE = "2026-12-21"
 MODEL_GUIDE_MAX_AGE_DAYS = PRICES_MAX_AGE_DAYS
 DIFFICULTIES = ("surface", "inductive", "conversational")
 

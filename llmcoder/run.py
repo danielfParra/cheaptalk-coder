@@ -3,7 +3,7 @@
 Run id: `run_fingerprint` (catalog, unchanged) over the generation config, the assembled prompt, the
 dataset SHA-256 (as `dataset_json`), message/game/keep columns, and
 `run_label = f"{spec.run_label}|{spec.strategy}|structured={spec.structured}"`, so strategy and the
-structured flag change the id. The id is deterministic.
+structured flag (with its schema version) change the id. The id is deterministic.
 """
 from __future__ import annotations
 
@@ -82,6 +82,9 @@ class RunLockedError(RuntimeError):
                          "Wait for it to finish; the lock is released when that process ends.")
 
 
+STRUCTURED_SCHEMA_VERSION = 2  # part of structured run ids; raise it when `_structured_schema` changes
+
+
 def assembled_prompt(spec: RunSpec) -> str:
     if spec.section_order not in ("code", "manuscript"):
         raise ValueError(f"Unknown section_order: {spec.section_order!r} (use 'code' or 'manuscript').")
@@ -92,6 +95,8 @@ def assembled_prompt(spec: RunSpec) -> str:
 def run_id(spec: RunSpec) -> str:
     ds = spec.dataset
     label = f"{spec.run_label}|{spec.strategy}|structured={spec.structured}|order={spec.section_order}"
+    if spec.structured:  # a run started under another schema must not be resumed with this one
+        label += f"|schema={STRUCTURED_SCHEMA_VERSION}"
     if spec.row_ids is not None:
         rhash = hashlib.sha256(json.dumps(sorted(spec.row_ids)).encode("utf-8")).hexdigest()[:12]
         label += f"|rows={rhash}"
@@ -161,12 +166,27 @@ def write_manifest(spec: RunSpec, directory: Path) -> Path:
     return path
 
 
+def _asks_for_reason(spec: RunSpec) -> bool:
+    """True when the prompt asks for a 'reason' key next to the labels (most chain-of-thought prompts do).
+
+    False when a label, or an alias of one, would be read as `reason`: `parse_answer` compares keys on
+    letters and underscores only, so the text would overwrite that label."""
+    names = [*spec.label_keys, *(spec.label_aliases or {})]
+    if any(re.sub(r"[^a-z_]", "", str(n).lower()) == "reason" for n in names):
+        return False
+    return re.search(r"""['"]reason\b""", assembled_prompt(spec)) is not None
+
+
 def _structured_schema(spec: RunSpec):
+    """JSON schema for `--structured`: one number per label (the paper's codings use 0.5), plus the text
+    `reason` when the prompt asks for it. The allowed values are in the prompt, not in the schema."""
     if not spec.structured:
         return None
-    keys = list(spec.label_keys)
-    return {"type": "object", "properties": {k: {"type": "integer"} for k in keys},
-            "required": keys, "additionalProperties": False}
+    properties = {k: {"type": "number"} for k in spec.label_keys}
+    if _asks_for_reason(spec):
+        properties["reason"] = {"type": "string"}  # last, as in the prompts; kept in raw_responses.jsonl only
+    return {"type": "object", "properties": properties,
+            "required": list(properties), "additionalProperties": False}
 
 
 def _write_json(path: Path, data: dict) -> None:
