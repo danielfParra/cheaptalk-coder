@@ -21,7 +21,7 @@ from llmcoder.codebook import (Category, Codebook, CodebookError, Example, expor
 from llmcoder.dataset import Dataset, Row
 from llmcoder.parse import ParseError
 from llmcoder.prices import LONG_PROMPT, PRICES, price_for, stale_warning, token_cost, today, usage_cost
-from llmcoder.providers import Completion, Provider, with_retry
+from llmcoder.providers import Completion, FatalError, Provider, with_retry
 from llmcoder.results import replace_with_retry
 from llmcoder.run import ENDPOINTS
 
@@ -699,23 +699,8 @@ def create_categories(
             "cache_write_tokens": total_write, "output_tokens": total_out, "est_cost_usd": total_cost,
             "updated_utc": datetime.now(timezone.utc).isoformat()})
 
-    def _call(sys_prompt: str, user_msg: str, temp: float | None) -> Completion:
+    def _bill(comp: Completion) -> None:
         nonlocal calls, total_in, total_cached, total_write, total_out, total_cost
-        if cost_cap_usd is not None:
-            nxt = _call_estimate(generation.model, sys_prompt, user_msg, generation.max_tokens, run_date) or 0.0
-            if total_cost + nxt > cost_cap_usd:  # spend so far plus this call's worst case, checked before the call
-                raise ValueError(
-                    f"Cost cap ${cost_cap_usd} reached (spent ${total_cost:.4f}, next call up to ${nxt:.4f}) "
-                    "during category creation; codebook.yaml was not modified."
-                )
-        params = request_payload(
-            generation,
-            sys_prompt,
-            user_msg,
-            temp if generation.allows_temperature else None,
-            cache_user_message=cache_user,
-        )
-        comp = with_retry(lambda: provider.complete(params), sleep=sleep, rand=rand)
         calls += 1
         total_in += comp.input_tokens
         total_cached += comp.cached_tokens
@@ -734,6 +719,29 @@ def create_categories(
         if cost is not None:
             total_cost += cost
         _save_creation_usage()  # a later failure still leaves the spend on record
+
+    def _call(sys_prompt: str, user_msg: str, temp: float | None) -> Completion:
+        if cost_cap_usd is not None:
+            nxt = _call_estimate(generation.model, sys_prompt, user_msg, generation.max_tokens, run_date) or 0.0
+            if total_cost + nxt > cost_cap_usd:  # spend so far plus this call's worst case, checked before the call
+                raise ValueError(
+                    f"Cost cap ${cost_cap_usd} reached (spent ${total_cost:.4f}, next call up to ${nxt:.4f}) "
+                    "during category creation; codebook.yaml was not modified."
+                )
+        params = request_payload(
+            generation,
+            sys_prompt,
+            user_msg,
+            temp if generation.allows_temperature else None,
+            cache_user_message=cache_user,
+        )
+        try:
+            comp = with_retry(lambda: provider.complete(params), sleep=sleep, rand=rand)
+        except FatalError as e:
+            if e.usage:  # no usable answer, but billed
+                _bill(e.usage)
+            raise
+        _bill(comp)
         return comp
 
     csv_paths: list[Path] = []

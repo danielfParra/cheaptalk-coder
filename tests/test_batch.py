@@ -223,10 +223,10 @@ def test_collect_maps_out_of_order_results(tmp_path):
     assert set(rows) == {0, 4} and rows[4].original_message == "message 4" and rows[4].b == "1"
     errs = [json.loads(x) for x in (run_dir(spec) / "errors.jsonl").read_text(encoding="utf-8").splitlines()]
     assert {e["row_id"] for e in errs} == {1, 2, 3}
-    assert s.input_tokens == 300 and s.output_tokens == 150  # parse failures still cost tokens
+    assert s.input_tokens == 400 and s.output_tokens == 200  # unreadable and cut answers still cost tokens
     # batch discount: 0.5 x the standard price
     p_in, p_out = batch_mod.PRICES[HAIKU.model]
-    assert s.est_cost_usd == pytest.approx(0.5 * (300 * p_in + 150 * p_out) / 1e6)
+    assert s.est_cost_usd == pytest.approx(0.5 * (400 * p_in + 200 * p_out) / 1e6)
     assert read_meta(spec)["status"] == "collected"
 
 

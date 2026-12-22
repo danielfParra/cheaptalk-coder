@@ -146,6 +146,16 @@ OPENAI_CACHED: dict[str, float] = {
     "gpt-5.5": 0.50, "gpt-5.4": 0.25, "gpt-5.4-mini": 0.075, "gpt-5.2": 0.175,
 }
 
+# OpenAI cache writes: 1.25x input on GPT-5.6 and later (the "30m write" column of the pricing page, checked
+# 2026-12-22; its Long and Batch columns scale the same way). The rate replaces the input price, it is not added
+# to it. Earlier models have no write charge. OpenAI does not say that Chat Completions' `prompt_tokens` includes
+# the written tokens; we assume so, because its caching guide subtracts them from the Responses API input total.
+OPENAI_WRITE = 1.25
+OPENAI_WRITE_MODELS = {
+    "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol",
+    "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+}
+
 # Gemini: implicit-cache (cached input) price as a fraction of the input price, from aistudio.google.com/docs/
 # pricing (checked 2026-12-14). Gemini 4 models: 0.05x (e.g. neon $0.15 on $3.00; carbon $0.10, then $0.20 from
 # 2026-12-01, follows the dated input price). Earlier models: 0.10x. Batch prices there halve the cached
@@ -153,8 +163,15 @@ OPENAI_CACHED: dict[str, float] = {
 GEMINI_CACHE_READ = {"gemini-helium": 0.05, "gemini-4-neon": 0.05, "gemini-4-hydrogen": 0.05, "gemini-4-carbon": 0.05,
                      "gemini-4-argon": 0.05}
 GEMINI_CACHE_READ_DEFAULT = 0.10
-# Not modelled yet (announced on the pricing page, checked 2026-12-14): from 2027-01-12 cache writes on all
-# Gemini 4 models cost 1.25x the input price (5-minute minimum TTL; reads stay 0.05x). Add it at the next re-check.
+# From 2027-01-12 cache writes on Gemini 4 models cost 1.25x the input price (caching page, checked 2026-12-22).
+# Batch jobs are exempt for now. The API does not report how many tokens it wrote, so all uncached input of a
+# prompt long enough to be cached is priced as written: an upper bound, disclosed by `cost_notes`.
+GEMINI_WRITE, GEMINI_WRITE_SINCE, GEMINI_CACHE_MIN_TOKENS = 1.25, "2027-01-12", 4096
+GEMINI_WRITE_MODELS = {"gemini-helium", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon"}
+
+
+def _gemini_charges_writes(model: str, batch: bool, on) -> bool:
+    return model in GEMINI_WRITE_MODELS and not batch and _as_date(on).isoformat() >= GEMINI_WRITE_SINCE
 
 
 def _provider(model: str) -> str | None:
@@ -166,7 +183,7 @@ def _provider(model: str) -> str | None:
 def usage_cost(model: str, input_tokens: int, cached_tokens: int, cache_write_tokens: int, output_tokens: int,
                *, batch: bool = False, on=None, prices: dict | None = None) -> float | None:
     """USD for one completion. `input_tokens` is the provider's total prompt count, cached tokens
-    included (Claude: read + write + uncached). Thinking tokens are part of `output_tokens`.
+    included (Claude and OpenAI: read + write + uncached). Thinking tokens are part of `output_tokens`.
     None when the model has no known price."""
     price = price_for(model, on, input_tokens, prices)
     if price is None:
@@ -184,13 +201,22 @@ def usage_cost(model: str, input_tokens: int, cached_tokens: int, cache_write_to
         # Long-prompt cached input doubles with the input price on OpenAI's page, so scale it the same way.
         base_in = price_for(model, on, 0, prices)[0]
         cached_price = OPENAI_CACHED[model] * p_in / base_in if model in OPENAI_CACHED else p_in
-        total = (max(input_tokens - cached, 0) * p_in + cached * cached_price + output_tokens * p_out) / 1e6
+        uncached = max(input_tokens - cached, 0)
+        written = min(written, uncached)
+        write_mult = OPENAI_WRITE if model in OPENAI_WRITE_MODELS else 1.0
+        total = ((uncached - written) * p_in + written * p_in * write_mult + cached * cached_price
+                 + output_tokens * p_out) / 1e6
     else:  # Gemini: implicit-cache reads at their published fraction of the input price
         read_mult = GEMINI_CACHE_READ.get(model, GEMINI_CACHE_READ_DEFAULT)
-        total = (max(input_tokens - cached, 0) * p_in + cached * p_in * read_mult + output_tokens * p_out) / 1e6
+        writes = _gemini_charges_writes(model, batch, on) and input_tokens >= GEMINI_CACHE_MIN_TOKENS
+        total = (max(input_tokens - cached, 0) * p_in * (GEMINI_WRITE if writes else 1.0)
+                 + cached * p_in * read_mult + output_tokens * p_out) / 1e6
     return total * (BATCH_DISCOUNT if batch else 1.0)
 
 
-def cost_notes(model: str, batch: bool) -> list[str]:
-    """Caveats to print next to a cost figure for `model`."""
+def cost_notes(model: str, batch: bool, on=None) -> list[str]:
+    """Caveats to print next to a cost figure for `model` on date `on` (default today)."""
+    if _gemini_charges_writes(model, batch, on):
+        return ["Google does not report Gemini 4 cache writes (1.25x input), so recorded costs count all uncached "
+                f"input of prompts of {GEMINI_CACHE_MIN_TOKENS:,}+ tokens as written: an upper bound"]
     return []

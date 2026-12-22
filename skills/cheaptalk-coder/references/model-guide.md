@@ -108,7 +108,7 @@ Sources:
 
 - Shut down: `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-pro`. Shutting down 2027-04-01: `gpt-5.1`, `gpt-5.4-nano`.
 - Prompts above 272K input tokens cost 2× input and 1.5× output on the 1.05M-context models (relevant to category creation, not per-row coding).
-- Cache writes cost 1.25× input on GPT-5.6 and later. The engine's cost figures do not include this surcharge (at most 25% of the input cost of the tokens written).
+- Cache writes cost 1.25× input on GPT-5.6 and later. The engine's recorded costs include it.
 
 ### How to call
 - **Responses API is recommended for reasoning models.** Chat Completions is still supported on every model above, and the engine uses it.
@@ -163,7 +163,7 @@ Sources (ai.google.dev/gemini-api/docs/* redirects to aistudio.google.com/docs/*
 - `gemini-4-argon` is retired: since 2026-12-15 Google answers its requests with `gemini-4-carbon`, and the engine refuses it.
 
 Other dated changes:
-- **From 2027-01-12**, cache writes on Gemini 4 models cost 1.25× input for online calls (batch jobs are exempt for now). The engine's cost figures do not include it yet.
+- **From 2027-01-12**, cache writes on Gemini 4 models cost 1.25× input for online calls (batch jobs are exempt for now). Google does not report the written tokens, so the engine counts all uncached input of prompts of 4,096+ tokens as written (an upper bound).
 - Since 2026-12-01, `gemini-2.5-flash` routes to `gemini-3.5-flash-lite` and `gemini-2.5-pro` to `gemini-3.8-flash`.
 - Shut down: `gemini-3-pro-preview` and `gemini-3.1-flash-lite-preview`.
 

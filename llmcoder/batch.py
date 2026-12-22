@@ -19,10 +19,10 @@ from pathlib import Path
 from llmcoder.catalog import GenerationConfig, request_payload
 from llmcoder.parse import ParseError, parse_answer
 from llmcoder.prices import (BATCH_DISCOUNT, LONG_PROMPT, PRICES, cost_notes, price_for, stale_warning,
-                             today, token_cost, usage_cost)
+                             today, token_cost)
 from llmcoder.prompt import user_message
-from llmcoder.providers import (Completion, FatalError, check_gemini_finish, claude_completion,
-                                gemini_completion, _need_text)
+from llmcoder.providers import (Completion, FatalError, check_gemini_finish, check_openai_finish,
+                                claude_completion, gemini_completion)
 from llmcoder.rawlog import append_raw, row_status, run_codebook
 from llmcoder.results import ResultFile, make_row, result_filename
 from llmcoder.run import (RunSpec, RunSummary, _load_usage, _save_usage, _structured_schema, _write_json,
@@ -209,7 +209,7 @@ def estimate_batch(spec: RunSpec, directory: Path | None = None, *,
     notes: list[str] = []
     if long_prompt_tier and lp_spec:
         notes.append(f"long-prompt tier applied (> {lp_spec[0]:,} input tokens)")
-    notes.extend(cost_notes(spec.generation.model, batch=batch))
+    notes.extend(cost_notes(spec.generation.model, batch=batch, on=est_date))
     discount = BATCH_DISCOUNT if batch else 1.0
     return BatchEstimate(
         estimated_usd=discount * est_sum,
@@ -360,30 +360,30 @@ def batch_status(directory, batch_id: str, client) -> str:
 def _openai_body_completion(body: dict) -> Completion:
     """Same extraction as v1.0.1 `get_openai_response_text`, plus usage, on a JSON response body."""
     choices = body.get("choices") or []
-    if not choices or choices[0].get("finish_reason") != "stop":
-        reason = choices[0].get("finish_reason") if choices else "none"
-        raise FatalError(f"No complete answer (finish_reason={reason}). "
-                         "Check the output token limit or provider refusal.")
-    content = (choices[0].get("message") or {}).get("content", "")
+    choice = choices[0] if choices else {"finish_reason": "none"}
+    content = (choice.get("message") or {}).get("content", "")
     if isinstance(content, list):
         content = "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
     usage = body.get("usage") or {}
-    cached = ((usage.get("prompt_tokens_details") or {}).get("cached_tokens")) or 0
-    return Completion(_need_text(str(content) if content else ""), usage.get("prompt_tokens") or 0, cached,
-                      usage.get("completion_tokens") or 0, "stop", body.get("model") or "")
+    details = usage.get("prompt_tokens_details") or {}
+    return check_openai_finish(Completion(
+        str(content) if content else "", usage.get("prompt_tokens") or 0, details.get("cached_tokens") or 0,
+        usage.get("completion_tokens") or 0, str(choice.get("finish_reason")), body.get("model") or "",
+        details.get("cache_write_tokens") or 0))
 
 
 def _gemini_dict_completion(resp: dict) -> Completion:
     """A response line of a Gemini batch output file (REST JSON, camelCase)."""
     cands = resp.get("candidates") or []
     finish = str(cands[0].get("finishReason", "")) if cands else ""
-    check_gemini_finish(finish, (resp.get("promptFeedback") or {}).get("blockReason"))
     parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
     text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
     u = resp.get("usageMetadata") or {}
     out = (u.get("candidatesTokenCount") or 0) + (u.get("thoughtsTokenCount") or 0)
-    return Completion(_need_text(text), u.get("promptTokenCount") or 0, u.get("cachedContentTokenCount") or 0,
-                      out, finish, resp.get("modelVersion") or "")
+    return check_gemini_finish(
+        Completion(text, u.get("promptTokenCount") or 0, u.get("cachedContentTokenCount") or 0, out, finish,
+                   resp.get("modelVersion") or ""),
+        (resp.get("promptFeedback") or {}).get("blockReason"))
 
 
 def _file_text(file_response) -> str:
@@ -523,18 +523,12 @@ def collect_batch(spec: RunSpec, batch_id: str, client, directory: Path | None =
             try:
                 comp = outcome()
             except FatalError as e:
+                if e.usage:  # no usable answer, but billed
+                    summary.bill(e.usage, spec.generation.model, batch=True, on=submit_on, prices=PRICES)
                 fail(row_id, str(e)[:300])
-                raw_line(row_id, "api_error")
+                raw_line(row_id, "api_error", comp=e.usage)
                 continue
-            summary.input_tokens += comp.input_tokens
-            summary.cached_tokens += comp.cached_tokens
-            summary.cache_write_tokens += comp.cache_write_tokens
-            summary.output_tokens += comp.output_tokens
-            cost = usage_cost(spec.generation.model, comp.input_tokens, comp.cached_tokens,
-                              comp.cache_write_tokens, comp.output_tokens, batch=True,
-                              on=submit_on, prices=PRICES)
-            if cost is not None:
-                summary.est_cost_usd += cost
+            summary.bill(comp, spec.generation.model, batch=True, on=submit_on, prices=PRICES)
             try:
                 labels = parse_answer(comp.text, spec.label_keys, spec.label_aliases)
             except ParseError as e:

@@ -41,7 +41,12 @@ class RetryableError(Exception):
 
 
 class FatalError(Exception):
-    pass
+    """A request that gave no usable answer. `usage` holds its tokens when the provider still bills it
+    (cut, refused or empty answers); None when nothing was billed or reported."""
+
+    def __init__(self, *args, usage: Completion | None = None):
+        super().__init__(*args)
+        self.usage = usage
 
 
 def _status(exc: BaseException):
@@ -85,27 +90,43 @@ def with_retry(fn: Callable[[], Completion], *, attempts: int = 6, base: float =
     raise FatalError("No attempts made.")  # attempts < 1
 
 
-def _need_text(text):
-    if not text or not text.strip():
-        raise FatalError("The model returned no text. Check reasoning/output limits or provider safety blocks.")
-    return text
+def _need_text(comp: Completion) -> Completion:
+    if not comp.text or not comp.text.strip():
+        raise FatalError("The model returned no text. Check reasoning/output limits or provider safety blocks.",
+                         usage=comp)
+    return comp
 
 
-def claude_completion(r) -> Completion:
-    """Text and usage of a Claude message (online or from a batch result)."""
-    if r.stop_reason == "max_tokens":
-        raise FatalError(LIMIT_MSG)
-    if r.stop_reason == "refusal":
-        raise FatalError("The model refused to answer.")
-    if r.stop_reason == "schema_enforcement_failed":  # models after 5.5: HTTP 200 with cut or missing JSON
-        raise FatalError("The answer did not match the --structured schema, so it was discarded. "
-                         "Run again to retry this row; if it keeps failing, check that the prompt and the "
-                         "labels ask for the same keys.")
+# A refusal before any output is free in these categories, although `usage` still reports its tokens
+# (platform.claude.com, "Refusals and fallback pricing", checked 2026-12-22). Any other refusal is billed.
+CLAUDE_FREE_REFUSALS = {None, "cyber", "cryptanalysis", "general_harms"}
+
+
+def _claude_refusal_billed(stop_details, output_tokens: int) -> bool:
+    if output_tokens > 0 or stop_details is None:  # no details: unknown, so count it
+        return True
+    return getattr(stop_details, "category", None) not in CLAUDE_FREE_REFUSALS
+
+
+def claude_completion(r, stop_details=None) -> Completion:
+    """Text and usage of a Claude message (online or from a batch result). `stop_details` stands in for the
+    message's own, which the SDK leaves empty on a streamed message."""
     u = r.usage
     cached, written = u.cache_read_input_tokens or 0, u.cache_creation_input_tokens or 0
     total = (u.input_tokens or 0) + cached + written
     text = "\n".join(b.text for b in (r.content or []) if getattr(b, "type", None) == "text")
-    return Completion(_need_text(text), total, cached, u.output_tokens or 0, r.stop_reason or "", r.model or "", written)
+    comp = Completion(text, total, cached, u.output_tokens or 0, r.stop_reason or "", r.model or "", written)
+    if r.stop_reason == "max_tokens":
+        raise FatalError(LIMIT_MSG, usage=comp)
+    if r.stop_reason == "refusal":
+        raise FatalError("The model refused to answer.",
+                         usage=comp if _claude_refusal_billed(getattr(r, "stop_details", None) or stop_details,
+                                                              comp.output_tokens) else None)
+    if r.stop_reason == "schema_enforcement_failed":  # models after 5.5: HTTP 200 with cut or missing JSON
+        raise FatalError("The answer did not match the --structured schema, so it was discarded. "
+                         "Run again to retry this row; if it keeps failing, check that the prompt and the "
+                         "labels ask for the same keys.", usage=comp)
+    return _need_text(comp)
 
 
 class ClaudeProvider:
@@ -114,9 +135,21 @@ class ClaudeProvider:
 
     def complete(self, params: dict) -> Completion:
         # Streaming avoids the SDK's non-streaming timeout limit on larger budgets.
+        stop_details = None
         with self.client.messages.stream(**params) as stream:
+            for event in stream:  # the SDK does not copy `stop_details` to the final message
+                if event.type == "message_delta":
+                    stop_details = getattr(event.delta, "stop_details", None) or stop_details
             r = stream.get_final_message()
-        return claude_completion(r)
+        return claude_completion(r, stop_details)
+
+
+def check_openai_finish(comp: Completion) -> Completion:
+    """Accept only a complete answer with text; anything else is fatal but keeps its usage."""
+    if comp.finish != "stop":
+        raise FatalError(f"No complete answer (finish_reason={comp.finish}). "
+                         "Check the output token limit or provider refusal.", usage=comp)
+    return _need_text(comp)
 
 
 class OpenAIProvider:
@@ -125,35 +158,36 @@ class OpenAIProvider:
 
     def complete(self, params: dict) -> Completion:
         r = self.client.chat.completions.create(**params)
-        if not r.choices or r.choices[0].finish_reason != "stop":
-            reason = r.choices[0].finish_reason if r.choices else "none"
-            raise FatalError(f"No complete answer (finish_reason={reason}). "
-                             "Check the output token limit or provider refusal.")
+        choice = r.choices[0] if r.choices else None
         u = r.usage
-        cached = getattr(getattr(u, "prompt_tokens_details", None), "cached_tokens", 0) or 0
-        return Completion(_need_text(r.choices[0].message.content), u.prompt_tokens or 0, cached,
-                          u.completion_tokens or 0, "stop", r.model or "")
+        details = getattr(u, "prompt_tokens_details", None)
+        return check_openai_finish(Completion(
+            (choice.message.content or "") if choice else "", getattr(u, "prompt_tokens", 0) or 0,
+            getattr(details, "cached_tokens", 0) or 0, getattr(u, "completion_tokens", 0) or 0,
+            str(choice.finish_reason) if choice else "none", r.model or "",
+            getattr(details, "cache_write_tokens", 0) or 0))  # newer than the pinned SDK, which passes it through
 
 
-def check_gemini_finish(finish: str, block_reason=None) -> None:
+def check_gemini_finish(comp: Completion, block_reason=None) -> Completion:
     """Accept only a finish reason ending in STOP; a blocked prompt or any other reason is fatal."""
     if block_reason:
-        raise FatalError(f"The prompt was blocked (block_reason={block_reason}).")
-    if finish.endswith("MAX_TOKENS"):
-        raise FatalError(LIMIT_MSG)
-    if not finish.endswith("STOP"):
-        raise FatalError(f"No complete answer (finish_reason={finish or 'none'}).")
+        raise FatalError(f"The prompt was blocked (block_reason={block_reason}).", usage=comp)
+    if comp.finish.endswith("MAX_TOKENS"):
+        raise FatalError(LIMIT_MSG, usage=comp)
+    if not comp.finish.endswith("STOP"):
+        raise FatalError(f"No complete answer (finish_reason={comp.finish or 'none'}).", usage=comp)
+    return _need_text(comp)
 
 
 def gemini_completion(r) -> Completion:
     """Text and usage of a Gemini response (online or from an inline batch result)."""
     block = getattr(getattr(r, "prompt_feedback", None), "block_reason", None)
     finish = str(r.candidates[0].finish_reason) if r.candidates else ""
-    check_gemini_finish(finish, block)
-    u = r.usage_metadata
-    out = (u.candidates_token_count or 0) + (getattr(u, "thoughts_token_count", 0) or 0)
-    return Completion(_need_text(r.text), u.prompt_token_count or 0, u.cached_content_token_count or 0,
-                      out, finish, getattr(r, "model_version", "") or "")
+    u = r.usage_metadata  # can be missing on a blocked prompt
+    out = (getattr(u, "candidates_token_count", 0) or 0) + (getattr(u, "thoughts_token_count", 0) or 0)
+    return check_gemini_finish(Completion(
+        r.text or "", getattr(u, "prompt_token_count", 0) or 0, getattr(u, "cached_content_token_count", 0) or 0,
+        out, finish, getattr(r, "model_version", "") or ""), block)
 
 
 class GeminiProvider:

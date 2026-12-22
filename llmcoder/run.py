@@ -28,7 +28,7 @@ from llmcoder.dataset import (Dataset, load_dataset, overlay_sendable, sendable_
 from llmcoder.parse import ParseError, parse_answer
 from llmcoder.prices import PRICES, price_for, stale_warning, today, usage_cost
 from llmcoder.prompt import CODE_ORDER, MANUSCRIPT_ORDER, PromptSections, assemble_prompt, user_message
-from llmcoder.providers import FatalError, Provider, with_retry
+from llmcoder.providers import Completion, FatalError, Provider, with_retry
 from llmcoder.rawlog import append_raw, freeze_codebook, row_status, run_codebook
 from llmcoder.results import ResultFile, make_row, replace_with_retry, result_filename
 
@@ -73,6 +73,15 @@ class RunSummary:
     output_tokens: int = 0
     est_cost_usd: float = 0.0
     capped: bool = False  # the run stopped early because the cost cap was reached
+
+    def bill(self, comp: Completion, model: str, *, batch: bool, on, prices: dict) -> None:
+        """Add one billed completion (usable or not) to the token and cost totals."""
+        self.input_tokens += comp.input_tokens
+        self.cached_tokens += comp.cached_tokens
+        self.cache_write_tokens += comp.cache_write_tokens
+        self.output_tokens += comp.output_tokens
+        self.est_cost_usd += usage_cost(model, comp.input_tokens, comp.cached_tokens, comp.cache_write_tokens,
+                                        comp.output_tokens, batch=batch, on=on, prices=prices) or 0.0
 
 
 class RunLockedError(RuntimeError):
@@ -252,6 +261,9 @@ def run_online(spec: RunSpec, provider: Provider, *, directory: Path | None = No
         raise ValueError(f"Cannot enforce a cost cap: no price is known for model {spec.generation.model}.")
     workers = max(1, spec.workers)
     total = len(spec.dataset.rows)
+    # The first request runs alone so that it writes the provider's prompt cache and the others read it;
+    # started together, each worker would pay for its own write. The prompt is the same at every temperature.
+    warm = False
 
     for temperature in effective_temperatures(spec):
         result = ResultFile(directory / result_filename(temperature, batch=False), spec.label_keys, keep)
@@ -293,7 +305,7 @@ def run_online(spec: RunSpec, provider: Provider, *, directory: Path | None = No
         try:
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 while True:
-                    while len(inflight) < workers and not summary.capped:
+                    while len(inflight) < (workers if warm else 1) and not summary.capped:
                         row = next(iterator, None)
                         if row is None:
                             break
@@ -304,25 +316,22 @@ def run_online(spec: RunSpec, provider: Provider, *, directory: Path | None = No
                     if not inflight:
                         break
                     finished, _ = wait(inflight, return_when=FIRST_COMPLETED)
+                    warm = True  # also after a failure: an error must not serialize the run
                     for fut in finished:
                         row = inflight.pop(fut)
                         try:
                             comp = fut.result()
                         except FatalError as e:
+                            if e.usage:  # no usable answer, but billed: it counts towards the cap
+                                summary.bill(e.usage, spec.generation.model, batch=False, on=run_date,
+                                             prices=PRICES)
                             log_error(row.row_id, str(e)[:300])
                             append_raw(directory, row_id=row.row_id, temperature=temperature, batch=False,
-                                       status="api_error", raw="", input_tokens=0, output_tokens=0,
-                                       violations=[])
+                                       status="api_error", raw="",
+                                       input_tokens=e.usage.input_tokens if e.usage else 0,
+                                       output_tokens=e.usage.output_tokens if e.usage else 0, violations=[])
                             continue
-                        summary.input_tokens += comp.input_tokens
-                        summary.cached_tokens += comp.cached_tokens
-                        summary.cache_write_tokens += comp.cache_write_tokens
-                        summary.output_tokens += comp.output_tokens
-                        cost = usage_cost(spec.generation.model, comp.input_tokens, comp.cached_tokens,
-                                          comp.cache_write_tokens, comp.output_tokens, batch=False,
-                                          on=run_date, prices=PRICES)
-                        if cost is not None:
-                            summary.est_cost_usd += cost
+                        summary.bill(comp, spec.generation.model, batch=False, on=run_date, prices=PRICES)
                         try:
                             labels = parse_answer(comp.text, spec.label_keys, spec.label_aliases)
                         except ParseError as e:
